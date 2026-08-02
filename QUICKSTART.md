@@ -84,7 +84,7 @@ Open the printed HTML file in a browser to see your themed digest.
 - **Settings** — the three **schedules** (Delivery / Collection / Processing — see below) with a
   **Timezone** for the daily delivery, time
   window, retweets, **thread stitching**, exclude-keywords, model, max themes, topics,
-  **digest style** (themed / per-account / highlights), and **clustering** (LLM one-prompt vs.
+  **digest style** (radar / themed / per-account / highlights), and **clustering** (LLM one-prompt vs.
   embedding-based with `nomic-embed-text` + similarity threshold). Plus **Telegram** test/chat-id
   helpers, **archive backfill**, and a **Danger zone** to reset all run data.
 - **Session** — import your X session by uploading a browser cookie export (no host/keyring),

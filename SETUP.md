@@ -118,7 +118,7 @@ it survives filtering and pipeline failures. SQLite handles this comfortably at 
   live-draft every M h) with a **Timezone** for the daily delivery (the container clock is UTC,
   so set this to your local zone — it also controls how times are displayed in the UI and digest),
   time window, retweets, thread stitching, exclude-keywords, model,
-  max themes, topics, digest style (themed / per-account / highlights), and clustering
+  max themes, topics, digest style (radar / themed / per-account / highlights), and clustering
   (LLM one-prompt vs. embedding-based + similarity threshold).
 - **Runs** — history with status and ✉️/📨 delivery icons; *View* a past digest, **Resume** a
   failed run (re-runs the remaining stages from the saved scrape), or **Delete** a run + its data.

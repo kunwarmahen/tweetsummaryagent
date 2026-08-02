@@ -1,12 +1,13 @@
 # Twitter Summary Agent
 
-A daily **themed-newsletter digest** of tweets from the accounts you follow on X/Twitter.
+A daily **don't-miss digest** of tweets from the accounts you follow on X/Twitter.
 
 It reuses your logged-in Chrome session (Playwright), scrapes recent tweets (everything since
 your last digest, at least 24 hours) from your following list (minus any accounts you've
-excluded), groups them into themes
-with a local LLM (Ollama `gemma4:e4b`), and delivers a newsletter-style summary by email
-and as a saved HTML file. Everything is configurable through a small web UI.
+excluded), and — by default — scores every tweet with a local LLM (Ollama `gemma4:e4b`) to
+surface the handful worth your time (the **radar** style), each with a one-line *why it matters*.
+It delivers the result by email, Telegram, and as a saved HTML file. Everything is configurable
+through a small web UI (including three older summary-style alternatives).
 
 Architecture is inspired by the [inquiro](../poddebugger/inquiro) multi-agent framework:
 a shared **State** object flows through a pipeline of role-agents
@@ -19,7 +20,8 @@ can be replayed or debugged without re-scraping.
 - 🔑 **Two ways to provide the X session** — `import-profile` (decrypts Chrome cookies via the host keyring) or, for containers/no-keyring, upload a browser cookie export on the **Session** page (`import-cookies`). Built-in **session status + test**.
 - 📋 **Following-list scraping** with a per-account **exclude list** (blocklist).
 - 🧠 **Local LLM summarization** via Ollama (`gemma4:e4b`) — private, free.
-- 📰 **Three digest styles** — themed newsletter, per-account summaries, or ranked highlights.
+- 📡 **Radar digest (default)** — scores every tweet 0–10 on "would you regret missing it?", keeps only the top picks, and writes one punchy *why-it-matters* line each. A **sanity gate** drops any support/spam/off-topic pick the scorer let slip; your ⭐ important accounts get a reserved section. Ruthless selection over coverage.
+- 📰 **Four digest styles** — **radar** (default), themed newsletter, per-account summaries, or ranked highlights.
 - 🧩 **Two clustering modes** — one-prompt LLM grouping, or embedding-based clustering (`nomic-embed-text`).
 - 🧵 **Thread stitching** — merges an author's rapid self-replies into one item before summarizing.
 - ♻️ **Re-run any past run** — replay captured tweets (no re-scrape) with a different style, clustering, model, or topics; per-run detail page shows what each run did.

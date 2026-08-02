@@ -95,8 +95,9 @@ Collector ─► Filter ─► [Threader] ─► [Clusterer] ─► Summarizer �
 
 - **Threader** runs when `stitch_threads` is on — merges an author's rapid self-replies.
 - **Clusterer** runs only for `digest_style = themed` **and** `clustering_method = embedding`.
-- **Summarizer** branches on `digest_style`: `themed` (LLM one-prompt or per-embedding-cluster),
-  `per_account` (one summary per account), `highlights` (top tweets, one line each).
+- **Summarizer** branches on `digest_style`: `radar` (default — score, select, one why-line each),
+  `themed` (LLM one-prompt or per-embedding-cluster), `per_account` (one summary per account),
+  `highlights` (top tweets, one line each).
 
 | Agent | Responsibility |
 |-------|----------------|
@@ -111,8 +112,8 @@ Collector ─► Filter ─► [Threader] ─► [Clusterer] ─► Summarizer �
 > others). The Threader then chains the self-replies onto their root. Other modes use the cleaner
 > Posts tab.
 | **Clusterer** *(optional)* | Themed + embedding mode only. Embeds each tweet (`nomic-embed-text`), greedily groups by cosine similarity (pure-Python, no numpy) against running centroids, caps to `max_themes`. Produces tweet groups for the Summarizer to title. |
-| **Summarizer** | Branches on `digest_style`. `themed`: one `gemma4:e4b` prompt clusters + narrates (index-referenced), or summarizes pre-made embedding clusters. `per_account`: one summary per account (most active first, capped). `highlights`: top tweets by engagement, one line each. Every Ollama call sizes `num_ctx` to the prompt (`_ctx_window`) — Ollama silently truncates oversized prompts, which otherwise collapses a whole-day themed digest to 0 themes; if the single-prompt themed path still yields 0 themes, it falls back to `_summarize_chunked` (batch, then keep the strongest themes). |
-| **Reporter** | Resolve theme tweet-IDs to full tweets, apply **important-account** highlighting (`agents/priority.py`: float VIP tweets to the top within/across themes, guarantee orphaned VIP tweets via a synthetic "⭐" section, pass colors + legend to the template), render the newsletter (`web/templates/digest.html`), save to `data/digests/`, and deliver: email via SMTP (STARTTLS) and Telegram (auto-split, VIPs ⭐-marked) — each gated on creds + themes + the `deliver` flag. |
+| **Summarizer** | Branches on `digest_style`. **`radar` (default):** batch-scores every tweet 0–10 ("would you regret missing it?") against the reader's topics (`_score_tweets`), reserves up to `_RADAR_VIP_SLOTS` (3) for important accounts, drops non-VIP tweets below `_RADAR_MIN_SCORE` (5), runs a **sanity gate** (`_radar_sanity_filter` — one cheap call that removes support/spam/off-topic picks the scorer let slip; VIPs spared; fails open), then writes one *why-it-matters* line per pick (`_why_lines`). Each pick is stored as a one-tweet `ThemeCluster` (why-line in `.summary`, model rating in `.score`). `themed`: one `gemma4:e4b` prompt clusters + narrates (index-referenced), or summarizes pre-made embedding clusters. `per_account`: one summary per account (most active first, capped). `highlights`: top tweets by engagement, one line each. Every Ollama call sizes `num_ctx` to the prompt (`_ctx_window`) — Ollama silently truncates oversized prompts, which otherwise collapses a whole-day themed digest to 0 themes; if the single-prompt themed path still yields 0 themes, it falls back to `_summarize_chunked` (batch, then keep the strongest themes). |
+| **Reporter** | Resolve theme tweet-IDs to full tweets, apply **important-account** highlighting (`agents/priority.py`: float VIP tweets to the top within/across themes, guarantee orphaned VIP tweets via a synthetic "⭐" section, pass colors + legend to the template), render the newsletter and deliver. For `radar`, `_render_radar` skips the float/guarantee logic (radar orders itself) and renders `web/templates/radar.html` with three sections — hero ("if you read nothing else", top 3 by score) → ⭐ must-follows → radar; otherwise `web/templates/digest.html`. Saves to `data/digests/`, then delivers: email via SMTP (STARTTLS) and Telegram (auto-split, VIPs ⭐-marked; radar sends a 💡 why-line + linked tweet per pick) — each gated on creds + themes + the `deliver` flag. |
 
 ## Run lifecycle, snapshots & recovery
 
@@ -241,7 +242,7 @@ twitter_summary_agent/
 │   ├── threader.py              # stitch rapid self-reply threads (optional)
 │   ├── priority.py              # important-account colors + lookups
 │   ├── clusterer.py             # embedding-based clustering (optional mode)
-│   ├── summarizer.py            # Ollama summary — themed / per-account / highlights
+│   ├── summarizer.py            # Ollama summary — radar / themed / per-account / highlights
 │   ├── reporter.py              # render + save + email (SMTP) + Telegram
 │   ├── telegram.py              # Telegram Bot API client + formatter
 │   ├── analytics.py             # trends: daily_stats, leaderboard, theme continuity, meta-digest
