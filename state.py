@@ -33,6 +33,7 @@ class ThemeCluster:
     title: str
     summary: str
     tweet_ids: list[str] = field(default_factory=list)
+    score: float = 0.0   # radar: model's 0-10 "would you regret missing this" rating
 
 
 @dataclass

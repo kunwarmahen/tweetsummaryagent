@@ -43,34 +43,40 @@ class Reporter(Agent):
             return ZoneInfo("UTC")
 
     def run(self, state: DigestRun) -> DigestRun:
+        from db.models import DigestStyle
         by_id = {t.tweet_id: t for t in state.filtered_tweets}
         important = load_important()                 # {handle_lower: color}
-        self._apply_priority(state, by_id, important)  # float + guarantee important tweets
-
-        themes = [
-            {
-                "title": th.title,
-                "summary": th.summary,
-                "tweets": [by_id[i] for i in th.tweet_ids if i in by_id],
-            }
-            for th in state.themes
-        ]
-        # Legend = important accounts actually appearing, in display-case.
-        legend: dict[str, str] = {}
-        for th in themes:
-            for t in th["tweets"]:
-                if t.handle.lower() in important:
-                    legend[t.handle] = important[t.handle.lower()]
-
         now = datetime.now(self._tz())
-        html = self._env.get_template("digest.html").render(
-            date=now.strftime("%A, %B %d, %Y"),
-            generated_at=now.strftime("%Y-%m-%d %H:%M %Z"),
-            total_tweets=len(state.filtered_tweets),
-            themes=themes,
-            vip=important,        # {handle_lower: color} for per-tweet lookup
-            legend=legend,        # {Handle: color} for the legend
-        )
+        style = getattr(self.ctx.app_settings, "digest_style", DigestStyle.themed)
+        is_radar = style == DigestStyle.radar
+
+        if is_radar:
+            html, themes = self._render_radar(state, by_id, important, now)
+        else:
+            self._apply_priority(state, by_id, important)  # float + guarantee important tweets
+            themes = [
+                {
+                    "title": th.title,
+                    "summary": th.summary,
+                    "tweets": [by_id[i] for i in th.tweet_ids if i in by_id],
+                }
+                for th in state.themes
+            ]
+            # Legend = important accounts actually appearing, in display-case.
+            legend: dict[str, str] = {}
+            for th in themes:
+                for t in th["tweets"]:
+                    if t.handle.lower() in important:
+                        legend[t.handle] = important[t.handle.lower()]
+
+            html = self._env.get_template("digest.html").render(
+                date=now.strftime("%A, %B %d, %Y"),
+                generated_at=now.strftime("%Y-%m-%d %H:%M %Z"),
+                total_tweets=len(state.filtered_tweets),
+                themes=themes,
+                vip=important,        # {handle_lower: color} for per-tweet lookup
+                legend=legend,        # {Handle: color} for the legend
+            )
 
         out_dir = Path(settings.data_dir) / "digests"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -85,13 +91,55 @@ class Reporter(Agent):
         # isn't disabled — e.g. a re-run/replay defaults to not sending).
         deliver = getattr(self.ctx.app_settings, "deliver", True)
         if state.themes and deliver:
-            subject = f"Daily X Digest — {now.strftime('%b %d')} ({len(state.themes)} themes)"
+            unit = "picks" if is_radar else "themes"
+            subject = f"Daily X Digest — {now.strftime('%b %d')} ({len(state.themes)} {unit})"
             state.emailed = self._send_email(subject, html)
             state.telegram_sent = self._send_telegram(themes, now.strftime("%A, %B %d"),
-                                                       len(state.filtered_tweets), important)
+                                                       len(state.filtered_tweets), important,
+                                                       radar=is_radar)
         elif state.themes and not deliver:
             self.log.info("Delivery disabled for this run; digest saved only")
         return state
+
+    def _render_radar(self, state: DigestRun, by_id: dict, important: dict[str, str], now):
+        """Render the radar digest: hero → ⭐ must-follows → radar. Returns (html, telegram_themes).
+
+        Each state theme is one pick (why-line in .summary, single tweet, .score). We split by
+        VIP membership for the two sections and take the top-scored 3 overall for the hero.
+        The Telegram side gets the same picks as a flat, score-ordered list.
+        """
+        picks = []
+        for th in state.themes:
+            t = by_id.get(th.tweet_ids[0]) if th.tweet_ids else None
+            if not t:
+                continue
+            picks.append({
+                "why": th.summary,
+                "tweet": t,
+                "score": th.score,
+                "vip": t.handle.lower() in important,
+                "color": important.get(t.handle.lower()),
+            })
+
+        by_score = sorted(picks, key=lambda p: p["score"], reverse=True)
+        hero = by_score[:3]
+        vip_picks = [p for p in picks if p["vip"]]
+        radar_picks = [p for p in picks if not p["vip"]]
+
+        html = self._env.get_template("radar.html").render(
+            date=now.strftime("%A, %B %d, %Y"),
+            generated_at=now.strftime("%Y-%m-%d %H:%M %Z"),
+            total_tweets=len(state.filtered_tweets),
+            kept=len(picks),
+            skipped=max(len(state.filtered_tweets) - len(picks), 0),
+            hero=hero,
+            vip_picks=vip_picks,
+            radar_picks=radar_picks,
+        )
+        # Telegram: flat, score-ordered, in the {title, summary, tweets} shape format_messages wants.
+        themes = [{"title": p["tweet"].handle, "summary": p["why"], "tweets": [p["tweet"]]}
+                  for p in by_score]
+        return html, themes
 
     def _apply_priority(self, state: DigestRun, by_id: dict, important: dict[str, str]) -> None:
         """Float important-account tweets to the top, and guarantee they appear at all.
@@ -124,7 +172,7 @@ class Reporter(Agent):
         state.themes.sort(key=lambda th: 0 if any(is_imp(i) for i in th.tweet_ids) else 1)
 
     def _send_telegram(self, themes: list[dict], date_str: str, total_tweets: int,
-                       important: dict[str, str] | None = None) -> bool:
+                       important: dict[str, str] | None = None, radar: bool = False) -> bool:
         from agents import telegram
 
         cfg = self.ctx.config
@@ -132,7 +180,7 @@ class Reporter(Agent):
             self.log.info("Telegram not configured; skipping")
             return False
         ok = telegram.send_digest(cfg.telegram_bot_token, cfg.telegram_chat_id,
-                                  themes, date_str, total_tweets, important or {})
+                                  themes, date_str, total_tweets, important or {}, radar=radar)
         if ok:
             self.log.info("Sent digest to Telegram chat %s", cfg.telegram_chat_id)
         return ok

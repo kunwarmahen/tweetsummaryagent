@@ -7,7 +7,8 @@ from sqlmodel import Field, SQLModel
 
 
 class DigestStyle(str, Enum):
-    themed = "themed"          # cluster related tweets into themes (default)
+    radar = "radar"            # score every tweet, keep the don't-miss picks, one why-line each
+    themed = "themed"          # cluster related tweets into themes
     per_account = "per_account"
     highlights = "highlights"
 
@@ -68,7 +69,7 @@ class AppSettings(SQLModel, table=True):
     thread_gap_minutes: int = 10      # max gap (time mode only)
 
     # Summarization
-    digest_style: DigestStyle = DigestStyle.themed
+    digest_style: DigestStyle = DigestStyle.radar
     ollama_model: str = "gemma4:e4b"
     max_themes: int = 8
 

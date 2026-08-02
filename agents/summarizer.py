@@ -122,6 +122,8 @@ class Summarizer(Agent):
             return state
 
         style = self.ctx.app_settings.digest_style
+        if style == DigestStyle.radar:
+            return self._summarize_radar(state)
         if style == DigestStyle.per_account:
             return self._summarize_per_account(state)
         if style == DigestStyle.highlights:
@@ -205,6 +207,160 @@ class Summarizer(Agent):
             out.append(ThemeCluster(title=f"@{t.handle}", summary=line, tweet_ids=[t.tweet_id]))
         state.themes = out
         self.log.info("Produced %d highlights", len(out))
+        return state
+
+    # ---- radar: score → select → why-line -------------------------------------------------
+    _RADAR_BATCH = 25          # tweets per scoring call (stays coherent for a small local model)
+    _RADAR_KEEP = 8            # total picks (hero + VIP + radar); overridable via max_themes
+    _RADAR_VIP_SLOTS = 3       # at most this many "must-follow" picks reserved
+    _RADAR_MIN_SCORE = 5.0     # a non-VIP tweet must clear this to make the radar
+    _RADAR_VIP_MIN = 3.0       # a VIP tweet still needs a pulse to be surfaced
+
+    def _radar_score_system(self, topics: list[str]) -> str:
+        interest = ", ".join(topics) if topics else "technology, business, and world news"
+        return (
+            "You are a razor-sharp editor building a DON'T-MISS radar for a busy reader. "
+            f"The reader cares about: {interest}. "
+            "Score each tweet 0-10 on: would this reader REGRET missing it? "
+            "10 = genuinely important news or insight in their topics. "
+            "0 = customer-service replies, booking/airline chatter, giveaways, engagement-bait, "
+            "generic motivation, pure self-promo. Be harsh: most tweets are 0-3. "
+            "Reward specific facts, numbers, real news, and sharp original takes. "
+            "Respond ONLY with JSON."
+        )
+
+    _RADAR_WHY_SYSTEM = (
+        "You write the one-line 'why it matters' under each pick in a don't-miss briefing. "
+        "ONE sentence. Punchy, concrete, forward-looking — the STAKES or the INSIGHT, never a "
+        "restatement of the tweet. No hedging, no 'this tweet says'. Respond ONLY with JSON."
+    )
+
+    def _radar_sanity_system(self, topics: list[str]) -> str:
+        interest = ", ".join(topics) if topics else "technology, business, and world news"
+        return (
+            "You are a strict final editor removing junk from a briefing shortlist. In isolation, "
+            "flag any item that is customer-support or booking help, spam, a giveaway or promo, "
+            f"engagement-bait, or clearly off-topic for a reader interested in {interest}. "
+            "Keep genuine news and insight. Respond ONLY with JSON."
+        )
+
+    def _radar_sanity_filter(self, picks: list[TweetItem], topics: list[str]) -> list[TweetItem]:
+        """Final quality gate: one cheap call drops support/spam/off-topic picks that scoring let
+        slip (small models occasionally rate a support reply highly). Fails open — a bad/empty
+        response keeps all picks rather than nuking the digest."""
+        if not picks:
+            return picks
+        lines = [
+            f'[{i}] @{t.handle}: {(t.text or "").replace(chr(10), " ")[:_MAX_TEXT]}'
+            for i, t in enumerate(picks)
+        ]
+        prompt = (
+            "Here is the shortlist.\n\n" + "\n".join(lines) +
+            '\n\nReturn the indices to REMOVE: {"drop":[1,4]}. If all are fine, {"drop":[]}.'
+        )
+        data = self._chat_json(prompt, system=self._radar_sanity_system(topics))
+        drop = set(_coerce_indices(data.get("drop")) if isinstance(data, dict) else [])
+        kept = [t for i, t in enumerate(picks) if i not in drop]
+        if drop:
+            self.log.info("Radar sanity gate dropped %d of %d picks", len(picks) - len(kept), len(picks))
+        return kept or picks       # never let the gate empty the digest
+
+    def _score_tweets(self, tweets: list[TweetItem], topics: list[str]) -> dict[str, float]:
+        """Return {tweet_id: 0-10 score}. Batched so a small model stays coherent."""
+        system = self._radar_score_system(topics)
+        scores: dict[str, float] = {}
+        for start in range(0, len(tweets), self._RADAR_BATCH):
+            batch = tweets[start:start + self._RADAR_BATCH]
+            lines = [
+                f'[{i}] @{t.handle} ({t.likes}L/{t.retweets}RT): '
+                f'{(t.text or "").replace(chr(10), " ")[:_MAX_TEXT]}'
+                for i, t in enumerate(batch)
+            ]
+            prompt = (
+                "Rate each tweet.\n\n" + "\n".join(lines) +
+                '\n\nRespond: {"scores":[{"i":0,"s":7}, ...]} with one entry per index shown.'
+            )
+            data = self._chat_json(prompt, system=system)
+            by_idx = {}
+            for e in (data.get("scores", []) if isinstance(data, dict) else []):
+                if isinstance(e, dict):
+                    try:
+                        by_idx[int(e.get("i"))] = float(e.get("s"))
+                    except (TypeError, ValueError):
+                        pass
+            for i, t in enumerate(batch):
+                scores[t.tweet_id] = by_idx.get(i, 0.0)
+        return scores
+
+    def _why_lines(self, picks: list[TweetItem]) -> dict[str, str]:
+        """Return {tweet_id: one-line why-it-matters} for the chosen picks (one LLM call)."""
+        if not picks:
+            return {}
+        lines = [
+            f'[{i}] @{t.handle}: {(t.text or "").replace(chr(10), " ")[:_MAX_TEXT]}'
+            for i, t in enumerate(picks)
+        ]
+        prompt = (
+            "For each pick, write the one-line why-it-matters.\n\n" + "\n".join(lines) +
+            '\n\nRespond: {"lines":[{"i":0,"why":"..."}, ...]}'
+        )
+        data = self._chat_json(prompt, system=self._RADAR_WHY_SYSTEM)
+        out: dict[str, str] = {}
+        for e in (data.get("lines", []) if isinstance(data, dict) else []):
+            if isinstance(e, dict):
+                try:
+                    out[picks[int(e.get("i"))].tweet_id] = str(e.get("why", "")).strip()
+                except (TypeError, ValueError, IndexError):
+                    pass
+        return out
+
+    def _summarize_radar(self, state: DigestRun) -> DigestRun:
+        """Score every tweet, keep the don't-miss picks, write one why-line each.
+
+        VIP ('important') accounts get a small reserved section so they're never crowded out,
+        but they don't dominate: the rest of the slots go to the model's own top picks.
+        """
+        from agents.priority import load_important
+
+        tweets = state.filtered_tweets
+        topics = self._topics()
+        important = load_important()                      # {handle_lower: color}
+        keep = self.ctx.app_settings.max_themes or self._RADAR_KEEP
+
+        self.log.info("Radar: scoring %d tweets with %s", len(tweets), self.ctx.app_settings.ollama_model)
+        scores = self._score_tweets(tweets, topics)
+
+        vip, other = [], []
+        for t in tweets:
+            (vip if t.handle.lower() in important else other).append(t)
+
+        def by_score(pool):
+            return sorted(pool, key=lambda t: (scores.get(t.tweet_id, 0.0), t.likes + t.retweets),
+                          reverse=True)
+
+        vip_picks = [t for t in by_score(vip) if scores.get(t.tweet_id, 0.0) >= self._RADAR_VIP_MIN]
+        vip_picks = vip_picks[:self._RADAR_VIP_SLOTS]
+        radar_slots = max(keep - len(vip_picks), 0)
+        radar_picks = [t for t in by_score(other)
+                       if scores.get(t.tweet_id, 0.0) >= self._RADAR_MIN_SCORE][:radar_slots]
+        # Final quality gate on the model's own picks (VIPs are the user's explicit choice — spared).
+        radar_picks = self._radar_sanity_filter(radar_picks, topics)
+
+        picks = vip_picks + radar_picks
+        if not picks:                                    # nothing cleared the bar — take the top few anyway
+            picks = by_score(tweets)[:min(keep, 5)]
+
+        whys = self._why_lines(picks)
+        state.themes = [
+            ThemeCluster(
+                title=f"@{t.handle}",
+                summary=whys.get(t.tweet_id, "") or (t.text or "")[:120],
+                tweet_ids=[t.tweet_id],
+                score=scores.get(t.tweet_id, 0.0),
+            )
+            for t in picks
+        ]
+        self.log.info("Radar: %d picks (%d VIP) from %d tweets", len(picks), len(vip_picks), len(tweets))
         return state
 
     def _summarize_clusters(self, state: DigestRun) -> DigestRun:

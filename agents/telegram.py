@@ -23,14 +23,19 @@ def _esc(text: str) -> str:
 
 
 def format_messages(themes: list[dict], date_str: str, total_tweets: int,
-                    important: dict[str, str] | None = None) -> list[str]:
+                    important: dict[str, str] | None = None, radar: bool = False) -> list[str]:
     """Render themes into one or more Telegram-HTML message strings.
 
     Each theme dict has: title, summary, tweets (list of TweetItem). Important accounts
     (handle_lowercased keys in `important`) are marked with ⭐ since Telegram has no color.
+    In radar mode each entry is a single pick: the summary is a punchy why-it-matters line
+    shown above the linked tweet, rather than a theme title over a bullet list.
     """
     important = important or {}
-    header = f"📰 <b>Daily X Digest</b> — {_esc(date_str)}\n{total_tweets} tweets · {len(themes)} themes"
+    unit = "picks" if radar else "themes"
+    header = (f"📡 <b>Your Radar</b> — {_esc(date_str)}" if radar
+              else f"📰 <b>Daily X Digest</b> — {_esc(date_str)}")
+    header += f"\n{total_tweets} tweets · {len(themes)} {unit}"
 
     # Legend line of important accounts actually present.
     present = []
@@ -46,6 +51,14 @@ def format_messages(themes: list[dict], date_str: str, total_tweets: int,
 
     blocks: list[str] = []
     for th in themes:
+        if radar:
+            t = th["tweets"][0]
+            handle = _esc(t.handle)
+            star = "⭐ " if t.handle.lower() in important else ""
+            link = f'<a href="{_esc(t.url)}">@{handle}</a>' if t.url else f"@{handle}"
+            snippet = _esc((t.text or "").replace("\n", " ")[:200])
+            blocks.append(f"\n💡 <b>{_esc(th['summary'])}</b>\n{star}{link}: {snippet}")
+            continue
         lines = [f"\n<b>{_esc(th['title'])}</b>", _esc(th["summary"])]
         for t in th["tweets"][:5]:
             handle = _esc(t.handle)
@@ -87,8 +100,8 @@ def send_message(token: str, chat_id: str, text: str) -> bool:
 
 
 def send_digest(token: str, chat_id: str, themes: list[dict], date_str: str, total_tweets: int,
-                important: dict[str, str] | None = None) -> bool:
-    messages = format_messages(themes, date_str, total_tweets, important)
+                important: dict[str, str] | None = None, radar: bool = False) -> bool:
+    messages = format_messages(themes, date_str, total_tweets, important, radar=radar)
     ok = True
     for msg in messages:
         if not send_message(token, chat_id, msg):

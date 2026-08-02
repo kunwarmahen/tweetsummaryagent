@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Your Radar — {{ date }}</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#15202b;">
+  <div style="max-width:640px;margin:0 auto;padding:24px;">
+    <div style="background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e1e8ed;">
+
+      <div style="background:#0f1419;padding:24px 28px;">
+        <h1 style="margin:0;color:#ffffff;font-size:13px;letter-spacing:.16em;text-transform:uppercase;">📡 Your Radar</h1>
+        <p style="margin:8px 0 0;color:#8899a6;font-size:13px;">
+          {{ date }} &middot; top {{ kept }} of {{ total_tweets }} &middot; {{ skipped }} skipped
+        </p>
+      </div>
+
+      <div style="padding:24px 28px 8px;">
+
+        {% if not kept %}
+          <p style="color:#536471;font-size:15px;">Nothing cleared the bar in the selected window today.</p>
+        {% endif %}
+
+        {# macro: one pick — why-line above the quoted tweet #}
+        {% macro pick(p) %}
+          <div style="margin:0 0 18px;">
+            <div style="font-size:17px;font-weight:650;line-height:1.35;color:{{ p.color or '#b8391a' }};margin-bottom:8px;">
+              {{ p.why }}
+            </div>
+            <div style="border-left:3px solid {{ p.color or '#e1e8ed' }};padding-left:12px;">
+              <div style="font-size:13px;color:#536471;margin-bottom:3px;">
+                {% if p.vip %}⭐ {% endif %}<a href="{{ p.tweet.url or ('https://x.com/' ~ p.tweet.handle) }}" style="color:{{ p.color or '#1d9bf0' }};font-weight:600;text-decoration:none;">@{{ p.tweet.handle }}</a>
+                <span style="color:#8899a6;margin-left:8px;">{{ p.tweet.likes }}&#9829; &middot; {{ p.tweet.retweets }}&#8635;</span>
+              </div>
+              <div style="font-size:15px;line-height:1.5;">{{ p.tweet.text|e|replace('\n', '<br>')|safe }}</div>
+            </div>
+          </div>
+        {% endmacro %}
+
+        {% if hero %}
+        <div style="background:#f7f9f9;border-radius:12px;padding:16px 18px;margin-bottom:24px;">
+          <div style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#8899a6;font-weight:700;margin-bottom:10px;">If you read nothing else</div>
+          {% for p in hero %}
+          <div style="margin:8px 0;font-size:15px;line-height:1.4;">
+            &bull; <a href="{{ p.tweet.url or ('https://x.com/' ~ p.tweet.handle) }}" style="color:#15202b;text-decoration:none;">{{ p.why or p.tweet.text[:100] }}</a>
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if vip_picks %}
+        <div style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#b8391a;font-weight:700;margin:4px 0 14px;">⭐ From your must-follows</div>
+        {% for p in vip_picks %}{{ pick(p) }}{% endfor %}
+        <div style="height:1px;background:#e1e8ed;margin:8px 0 22px;"></div>
+        {% endif %}
+
+        {% if radar_picks %}
+        <div style="font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#8899a6;font-weight:700;margin:4px 0 14px;">On your radar</div>
+        {% for p in radar_picks %}{{ pick(p) }}{% endfor %}
+        {% endif %}
+
+      </div>
+
+      <div style="padding:8px 28px 24px;color:#8899a6;font-size:13px;text-align:center;">
+        — {{ skipped }} tweets didn't make the cut —
+      </div>
+
+    </div>
+  </div>
+</body>
+</html>
