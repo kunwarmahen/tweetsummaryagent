@@ -56,7 +56,8 @@ def format_messages(themes: list[dict], date_str: str, total_tweets: int,
             handle = _esc(t.handle)
             star = "⭐ " if t.handle.lower() in important else ""
             link = f'<a href="{_esc(t.url)}">@{handle}</a>' if t.url else f"@{handle}"
-            snippet = _esc((t.text or "").replace("\n", " ")[:200])
+            from agents.util import tidy_tweet_text
+            snippet = _esc(tidy_tweet_text(t.text or "").replace("\n", " ")[:200])
             blocks.append(f"\n💡 <b>{_esc(th['summary'])}</b>\n{star}{link}: {snippet}")
             continue
         lines = [f"\n<b>{_esc(th['title'])}</b>", _esc(th["summary"])]

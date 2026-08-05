@@ -45,6 +45,7 @@ class DigestRun:
     raw_tweets: list[TweetItem] = field(default_factory=list)
     filtered_tweets: list[TweetItem] = field(default_factory=list)
     themes: list[ThemeCluster] = field(default_factory=list)
+    tweet_scores: dict[str, float] = field(default_factory=dict)   # radar: {tweet_id: 0-10}
 
     digest_html: Optional[str] = None
     digest_path: Optional[str] = None
@@ -67,6 +68,7 @@ class DigestRun:
             "raw_tweets": [asdict(t) for t in self.raw_tweets],
             "filtered_tweets": [asdict(t) for t in self.filtered_tweets],
             "themes": [asdict(c) for c in self.themes],
+            "tweet_scores": self.tweet_scores,
             "digest_path": self.digest_path,
             "emailed": self.emailed,
             "telegram_sent": self.telegram_sent,
@@ -86,6 +88,7 @@ class DigestRun:
         st.raw_tweets = items(d.get("raw_tweets"), TweetItem)
         st.filtered_tweets = items(d.get("filtered_tweets"), TweetItem)
         st.themes = items(d.get("themes"), ThemeCluster)
+        st.tweet_scores = d.get("tweet_scores") or {}
         st.digest_path = d.get("digest_path")
         st.emailed = d.get("emailed", False)
         st.telegram_sent = d.get("telegram_sent", False)

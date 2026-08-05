@@ -329,6 +329,7 @@ class Summarizer(Agent):
 
         self.log.info("Radar: scoring %d tweets with %s", len(tweets), self.ctx.app_settings.ollama_model)
         scores = self._score_tweets(tweets, topics)
+        state.tweet_scores = scores          # kept so the reporter can rank the "skipped" peek
 
         vip, other = [], []
         for t in tweets:

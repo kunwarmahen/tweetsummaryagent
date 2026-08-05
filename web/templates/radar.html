@@ -33,7 +33,7 @@
                 {% if p.vip %}⭐ {% endif %}<a href="{{ p.tweet.url or ('https://x.com/' ~ p.tweet.handle) }}" style="color:{{ p.color or '#1d9bf0' }};font-weight:600;text-decoration:none;">@{{ p.tweet.handle }}</a>
                 <span style="color:#8899a6;margin-left:8px;">{{ p.tweet.likes }}&#9829; &middot; {{ p.tweet.retweets }}&#8635;</span>
               </div>
-              <div style="font-size:15px;line-height:1.5;">{{ p.tweet.text|e|replace('\n', '<br>'|safe) }}</div>
+              <div style="font-size:15px;line-height:1.5;">{{ p.tweet.text|tidy|e|replace('\n', '<br>'|safe) }}</div>
             </div>
           </div>
         {% endmacro %}
@@ -62,9 +62,26 @@
 
       </div>
 
+      {% if skipped_tweets %}
+      <details style="padding:8px 28px 24px;">
+        <summary style="cursor:pointer;color:#8899a6;font-size:13px;text-align:center;list-style:none;">
+          ▸ Show the {{ skipped }} tweets that didn't make the cut
+        </summary>
+        <div style="margin-top:16px;border-top:1px solid #e1e8ed;padding-top:16px;">
+          {% for t in skipped_tweets %}
+          <div style="font-size:13px;line-height:1.45;margin-bottom:12px;color:#536471;">
+            <a href="{{ t.url or ('https://x.com/' ~ t.handle) }}" style="color:#536471;font-weight:600;text-decoration:none;">@{{ t.handle }}</a>
+            <span style="color:#8899a6;">&middot; {{ t.likes }}&#9829; {{ t.retweets }}&#8635;</span><br>
+            {{ (t.text or '')|tidy|e|replace('\n', ' ')|truncate(160, True) }}
+          </div>
+          {% endfor %}
+        </div>
+      </details>
+      {% else %}
       <div style="padding:8px 28px 24px;color:#8899a6;font-size:13px;text-align:center;">
-        — {{ skipped }} tweets didn't make the cut —
+        — every tweet in the window made the cut —
       </div>
+      {% endif %}
 
     </div>
   </div>

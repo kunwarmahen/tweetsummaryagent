@@ -51,3 +51,27 @@ def test_radar_renders_real_linebreaks_not_literal_br(tmp_path, monkeypatch, mak
     assert "line one<br><br>line two" in st.digest_html    # newlines -> real breaks
     assert "&lt;br&gt;" not in st.digest_html              # not the escaped-literal bug
     assert "&amp;" in st.digest_html and "&lt;tag&gt;" in st.digest_html   # user text still escaped
+
+
+def test_radar_shows_skipped_toggle_ranked_by_score(tmp_path, monkeypatch, make_ctx):
+    """The 'didn't make the cut' peek lists skipped tweets, best-scored first, in a collapsible."""
+    from db.models import DigestStyle
+    monkeypatch.setattr(rep.settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(rep, "load_important", lambda: {})
+    r = rep.Reporter(make_ctx(deliver=False, digest_style=DigestStyle.radar,
+                              timezone="UTC", max_themes=8))
+    st = DigestRun()
+    st.filtered_tweets = [
+        TweetItem("1", "pick", "the chosen one", url="https://x.com/pick/1"),
+        TweetItem("2", "meh", "low score", url="https://x.com/meh/2"),
+        TweetItem("3", "near", "almost made it", url="https://x.com/near/3"),
+    ]
+    st.themes = [ThemeCluster(title="@pick", summary="why", tweet_ids=["1"], score=9)]
+    st.tweet_scores = {"1": 9.0, "2": 2.0, "3": 6.0}
+    r.run(st)
+
+    assert "<details" in st.digest_html                        # collapsible present
+    assert "didn't make the cut" in st.digest_html
+    # both non-picked tweets listed, and the higher-scored "near" appears before "meh"
+    assert st.digest_html.index("@near") < st.digest_html.index("@meh")
+    assert "@pick" not in st.digest_html[st.digest_html.index("<details"):]   # picks not repeated

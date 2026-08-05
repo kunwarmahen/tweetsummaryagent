@@ -34,6 +34,8 @@ class Reporter(Agent):
             loader=FileSystemLoader(str(_TEMPLATE_DIR)),
             autoescape=select_autoescape(["html"]),
         )
+        from agents.util import tidy_tweet_text
+        self._env.filters["tidy"] = tidy_tweet_text   # repair innerText line-break artifacts
 
     def _tz(self) -> ZoneInfo:
         """Configured display timezone, falling back to UTC."""
@@ -126,15 +128,26 @@ class Reporter(Agent):
         vip_picks = [p for p in picks if p["vip"]]
         radar_picks = [p for p in picks if not p["vip"]]
 
+        # The "skipped" peek: everything that didn't make the cut, ranked by the model's own score
+        # (near-misses first) so a curious reader sees the best of the rest at the top.
+        picked_ids = {p["tweet"].tweet_id for p in picks}
+        scores = getattr(state, "tweet_scores", {}) or {}
+        skipped_tweets = sorted(
+            (t for t in state.filtered_tweets if t.tweet_id not in picked_ids),
+            key=lambda t: (scores.get(t.tweet_id, 0.0), t.likes + t.retweets),
+            reverse=True,
+        )
+
         html = self._env.get_template("radar.html").render(
             date=now.strftime("%A, %B %d, %Y"),
             generated_at=now.strftime("%Y-%m-%d %H:%M %Z"),
             total_tweets=len(state.filtered_tweets),
             kept=len(picks),
-            skipped=max(len(state.filtered_tweets) - len(picks), 0),
+            skipped=len(skipped_tweets),
             hero=hero,
             vip_picks=vip_picks,
             radar_picks=radar_picks,
+            skipped_tweets=skipped_tweets,
         )
         # Telegram: flat, score-ordered, in the {title, summary, tweets} shape format_messages wants.
         themes = [{"title": p["tweet"].handle, "summary": p["why"], "tweets": [p["tweet"]]}
