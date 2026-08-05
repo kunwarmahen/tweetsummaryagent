@@ -32,4 +32,6 @@ def test_tidy_tweet_text_repairs_entity_linebreaks():
     assert tidy("Para one.\n\nPara two.") == "Para one.\n\nPara two."   # paragraph break kept
     assert tidy("Thread:\n1. a\n2. b") == "Thread:\n1. a\n2. b"          # list breaks kept
     assert tidy("look\nhttps://x.com/x") == "look https://x.com/x"        # bare URL merged
+    assert tidy("$MU\n\n$SKHY\n\n$DRAM\n\nI called it") == \
+        "$MU $SKHY $DRAM\n\nI called it"                                  # ticker run collapsed
     assert tidy("") == "" and tidy(None) == ""

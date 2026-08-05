@@ -17,26 +17,34 @@ def tidy_tweet_text(text: str) -> str:
     """
     if not text:
         return ""
+
+    def is_entity(line: str) -> bool:
+        return bool(_ENTITY_LINE.match(line) or _URL_LINE.match(line))
+
     out: list[str] = []
+    pending_blank = False
     for raw in text.replace("\r\n", "\n").split("\n"):
         s = raw.strip()
+        if s == "":
+            if out:
+                pending_blank = True                 # remember a paragraph gap, resolve at next line
+            continue
         if not out:
             out.append(s)
             continue
-        if s == "":
-            if out[-1] != "":
-                out.append("")                       # collapse blank runs into one paragraph break
-            continue
         prev = out[-1]
-        if prev == "":
-            out.append(s)                            # first line of a new paragraph
-            continue
         first = s[0]
-        if _ENTITY_LINE.match(s) or _URL_LINE.match(s) or first in _CONT_START or first.islower():
+        prev_tail_entity = is_entity(prev.rsplit(" ", 1)[-1]) if prev else False
+        if not pending_blank and (is_entity(s) or first in _CONT_START or first.islower()):
             joiner = "" if first in _CONT_START else " "
-            out[-1] = f"{prev}{joiner}{s}"
+            out[-1] = f"{prev}{joiner}{s}"           # rejoin a fragment onto the same line
+        elif pending_blank and is_entity(s) and prev_tail_entity:
+            out[-1] = f"{prev} {s}"                   # collapse a ticker run ($MU\n\n$SKHY) into one line
         else:
-            out.append(s)                            # a genuine break (list item, new sentence)
+            if pending_blank:
+                out.append("")                       # a genuine paragraph break
+            out.append(s)
+        pending_blank = False
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
