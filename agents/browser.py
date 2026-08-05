@@ -10,6 +10,7 @@ dropped, fingerprint patched).
 """
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from config import settings
@@ -59,6 +60,25 @@ def launch_context(p, headless: bool):
     context = browser.new_context(**ctx_kwargs)
     context.add_init_script(_STEALTH_JS)
     return browser, context
+
+
+@contextmanager
+def browser_session(p, headless: bool):
+    """Launch a browser+context and guarantee both are closed, even on error.
+
+    Callers previously closed the browser only on the happy path, so any exception
+    mid-scrape (X throttling, selector timeouts, network errors) orphaned the Chrome
+    subprocess — leaving `[chrome] <defunct>` zombies. Closing in `finally` here
+    prevents that regardless of how the block exits.
+    """
+    browser, context = launch_context(p, headless=headless)
+    try:
+        yield browser, context
+    finally:
+        try:
+            context.close()
+        finally:
+            browser.close()
 
 
 def session_exists() -> bool:

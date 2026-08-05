@@ -63,13 +63,12 @@ def check_session() -> tuple[bool, str]:
     from playwright.sync_api import sync_playwright
 
     from agents import selectors
-    from agents.browser import launch_context, session_exists
+    from agents.browser import browser_session, session_exists
 
     if not session_exists():
         return False, "No session yet — import your X cookies."
 
-    with sync_playwright() as p:
-        browser, context = launch_context(p, headless=True)
+    with sync_playwright() as p, browser_session(p, headless=True) as (browser, context):
         page = context.new_page()
         try:
             page.goto(f"{selectors.BASE}/home", wait_until="domcontentloaded")
@@ -77,9 +76,6 @@ def check_session() -> tuple[bool, str]:
             return True, "Session is active — you're logged in. ✓"
         except Exception:
             return False, "Session is not active (logged out or expired). Re-import your cookies."
-        finally:
-            context.close()
-            browser.close()
 
 
 def check_guarded() -> None:

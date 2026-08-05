@@ -17,7 +17,7 @@ from sqlmodel import select
 
 from agents import selectors
 from agents.base import Agent
-from agents.browser import launch_context, session_exists
+from agents.browser import browser_session, session_exists
 from auth.login import load_handle
 from db.models import AccountSetting, ExcludedAccount, RawTweet, ThreadMode
 from db.session import get_session, get_settings
@@ -249,8 +249,7 @@ class Collector(Agent):
             and getattr(self.ctx.app_settings, "thread_mode", ThreadMode.reply) == ThreadMode.reply
         )
 
-        with sync_playwright() as p:
-            browser, context = launch_context(p, headless=True)
+        with sync_playwright() as p, browser_session(p, headless=True) as (browser, context):
             page = context.new_page()
 
             self._check_session(page)
@@ -319,9 +318,6 @@ class Collector(Agent):
                 if i < len(targets) - 1:
                     base = random.randint(2500, 5000)
                     page.wait_for_timeout(base + empty_streak * 1500)
-
-            context.close()
-            browser.close()
 
         # Advance the round-robin cursor past the accounts we reached, so the next run picks up
         # the tail. Skip in test mode (a capped run shouldn't move the production cursor).

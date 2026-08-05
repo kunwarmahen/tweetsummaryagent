@@ -9,7 +9,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 from agents import selectors
-from agents.browser import launch_context
+from agents.browser import browser_session
 from config import settings
 
 LOGIN_TIMEOUT_MS = 300_000   # 5 minutes for the human to log in
@@ -33,8 +33,7 @@ def _save_handle(handle: str | None) -> None:
 def capture_handle() -> str | None:
     """Open the saved session headlessly, read and save the handle."""
     handle = None
-    with sync_playwright() as p:
-        browser, context = launch_context(p, headless=True)
+    with sync_playwright() as p, browser_session(p, headless=True) as (browser, context):
         page = context.new_page()
         page.goto(f"{selectors.BASE}/home", wait_until="domcontentloaded")
         try:
@@ -42,8 +41,6 @@ def capture_handle() -> str | None:
             handle = _detect_handle(page)
         except Exception:
             pass
-        context.close()
-        browser.close()
     if handle:
         _save_handle(handle)
     return handle
@@ -51,8 +48,7 @@ def capture_handle() -> str | None:
 
 def run_login() -> int:
     """Manual fallback: open a browser and let the user sign in by hand."""
-    with sync_playwright() as p:
-        browser, context = launch_context(p, headless=False)
+    with sync_playwright() as p, browser_session(p, headless=False) as (browser, context):
         page = context.new_page()
 
         print("Opening X. Please log in (including any 2FA) in the browser window…")
@@ -63,15 +59,11 @@ def run_login() -> int:
             page.wait_for_selector(selectors.PROFILE_LINK, timeout=LOGIN_TIMEOUT_MS)
         except Exception:
             print("Timed out / login not detected. Nothing saved.")
-            context.close()
-            browser.close()
             return 1
 
         handle = _detect_handle(page)
         context.storage_state(path=settings.storage_state_path)
         _save_handle(handle)
-        context.close()
-        browser.close()
 
     print(f"Session saved (handle: @{handle})" if handle else "Session saved.")
     return 0
