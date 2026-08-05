@@ -31,3 +31,23 @@ def test_reporter_delivers_when_enabled(tmp_path, monkeypatch, make_ctx):
 
     r.run(_state())
     assert calls == {"email": 1, "tg": 1}
+
+
+def test_radar_renders_real_linebreaks_not_literal_br(tmp_path, monkeypatch, make_ctx):
+    """Regression: Jinja's Markup.replace escaped the '<br>' arg, so tweet newlines showed as
+    literal '<br>' text. Newlines must become real breaks while '&'/'<' stay escaped."""
+    from db.models import DigestStyle
+    monkeypatch.setattr(rep.settings, "data_dir", str(tmp_path))
+    monkeypatch.setattr(rep, "load_important", lambda: {})
+    r = rep.Reporter(make_ctx(deliver=False, digest_style=DigestStyle.radar,
+                              timezone="UTC", max_themes=8))
+
+    st = DigestRun()
+    st.filtered_tweets = [TweetItem("1", "alice", "line one\n\nline two & <tag>",
+                                    url="https://x.com/alice/status/1")]
+    st.themes = [ThemeCluster(title="@alice", summary="why it matters", tweet_ids=["1"], score=9)]
+    r.run(st)
+
+    assert "line one<br><br>line two" in st.digest_html    # newlines -> real breaks
+    assert "&lt;br&gt;" not in st.digest_html              # not the escaped-literal bug
+    assert "&amp;" in st.digest_html and "&lt;tag&gt;" in st.digest_html   # user text still escaped
