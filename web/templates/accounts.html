@@ -160,3 +160,53 @@
   {% endif %}
 </div>
 {% endblock %}
+
+{% block scripts %}
+<style>
+  #toast { position:fixed; right:20px; bottom:20px; background:var(--ink); color:#fff;
+    padding:10px 16px; border-radius:9999px; font-size:13px; font-weight:600;
+    opacity:0; transform:translateY(6px); transition:opacity .15s, transform .15s;
+    pointer-events:none; }
+  #toast.show { opacity:1; transform:none; }
+</style>
+<div id="toast"></div>
+<script>
+  // Every action on this page (exclude / limit / important) is a POST that 303s back to
+  // /accounts. Navigating would throw away the scroll position, which is painful because
+  // the "Recently seen" table is at the bottom. Instead: submit in the background, then
+  // swap in the <main> from the response so the page updates where the user is standing.
+  const toast = document.getElementById('toast');
+  let toastTimer;
+
+  function flash(msg) {
+    toast.textContent = msg;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 1600);
+  }
+
+  document.addEventListener('submit', async (ev) => {
+    const form = ev.target;
+    if (form.method.toLowerCase() !== 'post') return;
+    if (!new URL(form.action, location.href).pathname.startsWith('/accounts')) return;
+
+    ev.preventDefault();
+    const body = new FormData(form);
+    const buttons = form.querySelectorAll('button');
+    buttons.forEach(b => b.disabled = true);
+    try {
+      const res = await fetch(form.action, { method: 'POST', body });
+      if (!res.ok) throw new Error(res.status);
+      const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+      const fresh = doc.querySelector('main');
+      if (!fresh) throw new Error('no main');
+      document.querySelector('main').replaceWith(fresh);
+      flash('Saved ✓');
+    } catch (err) {
+      // Fall back to a normal submit rather than silently losing the change.
+      buttons.forEach(b => b.disabled = false);
+      form.submit();
+    }
+  });
+</script>
+{% endblock %}
