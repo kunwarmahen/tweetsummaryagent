@@ -67,27 +67,6 @@ def test_handle_callback_parsing():
     assert feedback.handle_callback("other") is None
 
 
-def test_poll_telegram_records_only_our_chat(mem_db, monkeypatch):
-    updates = [
-        {"update_id": 10, "callback_query": {"id": "a", "data": "fb:+:1",
-                                             "message": {"message_id": 7, "chat": {"id": 42}}}},
-        {"update_id": 11, "callback_query": {"id": "b", "data": "fb:-:2",
-                                             "message": {"message_id": 8, "chat": {"id": 999}}}},
-        {"update_id": 12, "message": {"text": "hi"}},
-    ]
-    acks, edits = [], []
-    monkeypatch.setattr(telegram, "answer_callback", lambda t, cid, text: acks.append(cid))
-    monkeypatch.setattr(telegram, "edit_reply_markup", lambda t, c, mid, mk: edits.append((mid, mk)))
-    monkeypatch.setattr(telegram, "get_updates", lambda tok, offset=None: updates)
-
-    assert feedback.poll_telegram("tok", "42") == 1
-    assert acks == ["a", "b"]                                    # both acknowledged, one recorded
-    assert edits[0][0] == 7 and "✅ 👍" in str(edits[0][1])
-    with Session(mem_db) as s:
-        assert [r.tweet_id for r in s.exec(select(PickFeedback)).all()] == ["1"]
-        assert s.get(AppSettings, 1).telegram_update_offset == 13
-
-
 def test_feedback_keyboard_marks_choice():
     kb = telegram.feedback_keyboard("55", -1)["inline_keyboard"][0]
     assert kb[0] == {"text": "👍", "callback_data": "fb:+:55"}

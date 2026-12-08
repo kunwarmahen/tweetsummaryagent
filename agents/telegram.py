@@ -179,10 +179,19 @@ def edit_reply_markup(token: str, chat_id: str, message_id: int, markup: dict) -
           {"chat_id": chat_id, "message_id": message_id, "reply_markup": markup})
 
 
-def get_updates(token: str, offset: int | None = None) -> list[dict]:
-    """Fetch pending updates (chat-id discovery during setup, and 👍/👎 button presses)."""
-    payload: dict = {"timeout": 0, "allowed_updates": ["message", "callback_query"]}
+def poll_updates(token: str, offset: int | None = None, timeout: int = 0) -> list[dict] | None:
+    """getUpdates; None on failure (so a caller's loop can back off instead of spinning).
+
+    `timeout` > 0 long-polls: Telegram holds the request open until an update arrives or the
+    timeout passes, so presses and commands are handled within about a second.
+    """
+    payload: dict = {"timeout": timeout, "allowed_updates": ["message", "callback_query"]}
     if offset:
         payload["offset"] = offset
-    result = _call(token, "getUpdates", payload)
-    return result if isinstance(result, list) else []
+    result = _call(token, "getUpdates", payload, timeout=timeout + 15)
+    return result if isinstance(result, list) else None
+
+
+def get_updates(token: str, offset: int | None = None) -> list[dict]:
+    """Fetch pending updates now (chat-id discovery during setup)."""
+    return poll_updates(token, offset) or []

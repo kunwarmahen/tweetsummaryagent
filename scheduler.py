@@ -22,8 +22,6 @@ JOB_ID = "daily_digest"
 JOB_ID_META = "weekly_meta_digest"
 JOB_ID_COLLECT = "collection"
 JOB_ID_PROCESS = "process_draft"
-JOB_ID_FEEDBACK = "telegram_feedback"
-_FEEDBACK_POLL_SECONDS = 60
 
 # Random ±wobble (seconds) added to each interval fire so the scrape cadence looks
 # human rather than a robotic on-the-hour beacon (e.g. 08:14, 10:21 instead of 08:00).
@@ -74,20 +72,6 @@ def _process_job() -> None:
     pipeline.refresh_draft_guarded()
 
 
-def _feedback_job() -> None:
-    """Pick up 👍/👎 button presses from Telegram. Cheap (one getUpdates call), and independent of
-    the run lock — recording a vote never collides with a scrape or delivery."""
-    from agents import feedback
-    from config import settings
-
-    try:
-        n = feedback.poll_telegram(settings.telegram_bot_token, settings.telegram_chat_id)
-        if n:
-            logger.info("Recorded %d Telegram feedback vote(s)", n)
-    except Exception:
-        logger.exception("Telegram feedback poll failed")
-
-
 def _meta_job() -> None:
     logger.info("Weekly meta-digest firing")
     from agents import analytics
@@ -121,16 +105,9 @@ def reschedule() -> None:
         process_on, process_hrs = cfg.process_enabled, max(1, cfg.process_interval_hours)
         tz = _resolve_tz(cfg.timezone)
 
-    for job_id in (JOB_ID, JOB_ID_META, JOB_ID_COLLECT, JOB_ID_PROCESS, JOB_ID_FEEDBACK):
+    for job_id in (JOB_ID, JOB_ID_META, JOB_ID_COLLECT, JOB_ID_PROCESS):
         if _scheduler.get_job(job_id):
             _scheduler.remove_job(job_id)
-
-    from config import settings as env
-    if env.telegram_bot_token and env.telegram_chat_id:
-        _scheduler.add_job(_feedback_job, IntervalTrigger(seconds=_FEEDBACK_POLL_SECONDS),
-                           id=JOB_ID_FEEDBACK, replace_existing=True, max_instances=1,
-                           coalesce=True)
-        logger.info("Polling Telegram for 👍/👎 feedback every %ds", _FEEDBACK_POLL_SECONDS)
 
     if collect_on:
         _scheduler.add_job(_collect_job, _interval_trigger(collect_hrs, tz),

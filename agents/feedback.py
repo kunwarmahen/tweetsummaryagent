@@ -1,7 +1,7 @@
 """Reader feedback — 👍/👎 on radar picks, fed back into scoring so radar learns your taste.
 
-Votes arrive from two places: inline buttons under each Telegram pick (polled by the scheduler,
-see `poll_telegram`) and buttons injected into the web digest viewer (POST /feedback). Each is
+Votes arrive from two places: inline buttons under each Telegram pick (long-polled by
+`agents.bot`, see `handle_press`) and buttons injected into the web digest viewer (POST /feedback). Each is
 stored as one `PickFeedback` row per tweet (latest vote wins).
 
 Scoring uses the last `WINDOW_DAYS` of votes in two ways (see Summarizer._summarize_radar):
@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from sqlmodel import select
 
 from db.models import PickFeedback, RawTweet
-from db.session import get_session, get_settings
+from db.session import get_session
 
 logger = logging.getLogger("feedback")
 
@@ -154,42 +154,23 @@ def handle_callback(data: str) -> tuple[int, str] | None:
     return (1 if parts[1] == "+" else -1), parts[2]
 
 
-def poll_telegram(token: str, chat_id: str) -> int:
-    """Fetch pending Telegram updates and record any 👍/👎 presses. Returns votes recorded.
-
-    Only presses from the configured chat are accepted (anyone can find a bot and press a
-    forwarded button). The getUpdates offset is persisted so every update is handled once.
-    """
+def handle_press(token: str, chat_id: str, cq: dict) -> bool:
+    """Handle one inline-button press (a Telegram callback_query). Returns True if a vote was
+    recorded. Presses from any chat but the configured one are acknowledged and ignored (anyone
+    can find a bot and press a forwarded button). Called by agents.bot's long-poll loop."""
     from agents import telegram
 
-    with get_session() as s:
-        offset = get_settings(s).telegram_update_offset or 0
-    updates = telegram.get_updates(token, offset=offset or None)
-    if not updates:
-        return 0
-
-    recorded = 0
-    for u in updates:
-        cq = u.get("callback_query")
-        if not cq:
-            continue
-        msg = cq.get("message") or {}
-        parsed = handle_callback(cq.get("data", ""))
-        if str((msg.get("chat") or {}).get("id")) != str(chat_id) or not parsed:
-            telegram.answer_callback(token, cq["id"], "")
-            continue
-        verdict, tweet_id = parsed
-        record(tweet_id, verdict, source="telegram")
-        recorded += 1
-        telegram.answer_callback(token, cq["id"],
-                                 "👍 More like this" if verdict > 0 else "👎 Less like this")
-        if msg.get("message_id"):
-            telegram.edit_reply_markup(token, chat_id, msg["message_id"],
-                                       telegram.feedback_keyboard(tweet_id, verdict))
-
-    with get_session() as s:
-        cfg = get_settings(s)
-        cfg.telegram_update_offset = max(int(x.get("update_id", 0)) for x in updates) + 1
-        s.add(cfg)
-        s.commit()
-    return recorded
+    msg = cq.get("message") or {}
+    parsed = handle_callback(cq.get("data", ""))
+    if str((msg.get("chat") or {}).get("id")) != str(chat_id) or not parsed:
+        telegram.answer_callback(token, cq["id"], "")
+        return False
+    verdict, tweet_id = parsed
+    # Acknowledge first: Telegram only accepts an answer for ~15s after the tap.
+    telegram.answer_callback(token, cq["id"],
+                             "👍 More like this" if verdict > 0 else "👎 Less like this")
+    record(tweet_id, verdict, source="telegram")
+    if msg.get("message_id"):
+        telegram.edit_reply_markup(token, chat_id, msg["message_id"],
+                                   telegram.feedback_keyboard(tweet_id, verdict))
+    return True
