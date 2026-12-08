@@ -186,6 +186,27 @@ class QuietAlert(SQLModel, table=True):
     alerted_at: datetime = Field(default_factory=datetime.utcnow)
 
 
+class PickHistory(SQLModel, table=True):
+    """Every radar pick that was actually delivered — what was shown to you and when.
+
+    Feeds the continuing-story labels (embedding of each pick), the accounts report (picks per
+    account), and the "boosted by your votes" accounting.
+    """
+    __tablename__ = "pick_history"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    run_id: int = Field(index=True)
+    tweet_id: str = Field(index=True)
+    handle: str = Field(index=True)
+    why: str = ""
+    text: str = ""
+    url: Optional[str] = None
+    score: float = 0.0
+    boost: float = 0.0
+    delivered_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    embedding: Optional[str] = None      # JSON unit vector (nomic-embed-text)
+
+
 class PickFeedback(SQLModel, table=True):
     """The reader's 👍/👎 verdict on a tweet (a radar pick, or a skipped one they wish was picked).
 

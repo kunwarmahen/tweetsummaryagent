@@ -121,6 +121,8 @@ class Reporter(Agent):
                 "score": th.score,
                 "vip": t.handle.lower() in important,
                 "color": important.get(t.handle.lower()),
+                "boost": getattr(th, "boost", 0.0),
+                "follows": getattr(th, "follows", None),
             })
 
         by_score = sorted(picks, key=lambda p: p["score"], reverse=True)
@@ -150,7 +152,8 @@ class Reporter(Agent):
             skipped_tweets=skipped_tweets,
         )
         # Telegram: flat, score-ordered, in the {title, summary, tweets} shape format_messages wants.
-        themes = [{"title": p["tweet"].handle, "summary": p["why"], "tweets": [p["tweet"]]}
+        themes = [{"title": p["tweet"].handle, "summary": p["why"], "tweets": [p["tweet"]],
+                   "boost": p["boost"], "follows": p["follows"]}
                   for p in by_score]
         return html, themes
 

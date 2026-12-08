@@ -43,6 +43,7 @@ HELP = (
     "/search words — search your saved tweets (add @handle to narrow to one account)\n"
     "/who name — an account's recent tweets and how you've rated it (part of a name is fine; "
     "or reply to a pick with /who)\n"
+    "/accounts — which followed accounts never make your digest, and which deserve VIP\n"
     "Tap 👍/👎 under any pick to teach the radar your taste."
 )
 
@@ -341,18 +342,40 @@ def _send_who(token: str, chat_id: str, handle: str) -> None:
     _send_long(token, chat_id, header, blocks)
 
 
+BUTTON_PREFIXES = ("who:", "exc:", "vip:")
+
+
 def handle_button(token: str, chat_id: str, cq: dict) -> None:
-    """Non-vote inline buttons — currently the /who account chooser ('who:<handle>')."""
+    """Non-vote inline buttons: the /who chooser ('who:'), and the accounts report's
+    exclude-from-scraping ('exc:') and make-VIP ('vip:') actions."""
+    from agents.priority import exclude_account, mark_important
+
     msg = cq.get("message") or {}
     data = cq.get("data") or ""
-    if str((msg.get("chat") or {}).get("id")) != str(chat_id) or not data.startswith("who:"):
+    kind, _, handle = data.partition(":")
+    if str((msg.get("chat") or {}).get("id")) != str(chat_id) or f"{kind}:" not in BUTTON_PREFIXES:
         telegram.answer_callback(token, cq["id"], "")
         return
-    telegram.answer_callback(token, cq["id"], "")
-    _send_who(token, chat_id, data[4:])
+    if kind == "who":
+        telegram.answer_callback(token, cq["id"], "")
+        _send_who(token, chat_id, handle)
+    elif kind == "exc":
+        exclude_account(handle, note="from the accounts report")
+        telegram.answer_callback(token, cq["id"], f"🚫 @{handle} won't be scraped anymore")
+        logger.info("Excluded @%s via Telegram", handle)
+    elif kind == "vip":
+        mark_important(handle)
+        telegram.answer_callback(token, cq["id"], f"⭐ @{handle} is now a VIP")
+        logger.info("Marked @%s VIP via Telegram", handle)
 
 
-COMMANDS = {"more": cmd_more, "search": cmd_search, "who": cmd_who,
+def cmd_accounts(token: str, chat_id: str, arg: str) -> None:
+    from agents import accounts_report
+    for text, kb in accounts_report.messages(accounts_report.build()):
+        telegram.send_message(token, chat_id, text, reply_markup=kb, silent=kb is not None)
+
+
+COMMANDS = {"more": cmd_more, "accounts": cmd_accounts, "search": cmd_search, "who": cmd_who,
             "help": lambda tok, chat, arg: telegram.send_message(tok, chat, HELP),
             "start": lambda tok, chat, arg: telegram.send_message(tok, chat, HELP)}
 
@@ -392,7 +415,7 @@ def poll_once(token: str, chat_id: str, timeout: int = LONG_POLL_SECONDS) -> int
     for u in updates:
         try:
             cq = u.get("callback_query")
-            if cq and (cq.get("data") or "").startswith("who:"):
+            if cq and (cq.get("data") or "").startswith(BUTTON_PREFIXES):
                 handle_button(token, chat_id, cq)
             elif cq:
                 feedback.handle_press(token, chat_id, cq)
@@ -412,6 +435,7 @@ def poll_once(token: str, chat_id: str, timeout: int = LONG_POLL_SECONDS) -> int
 _MENU = [{"command": "more", "description": "Next-best tweets that didn't make the digest"},
          {"command": "search", "description": "Search your saved tweets"},
          {"command": "who", "description": "An account's recent tweets and your votes"},
+         {"command": "accounts", "description": "Who earns their place in your feed"},
          {"command": "help", "description": "What this bot can do"}]
 
 

@@ -145,6 +145,10 @@ def format_radar_pick(theme: dict, important: dict[str, str] | None = None) -> s
     link = f'<a href="{_esc(t.url)}">@{handle}</a>' if t.url else f"@{handle}"
     snippet = _esc(tidy_tweet_text(t.text or "").replace("\n", " ")[:300])
     out = f"💡 <b>{_esc(theme['summary'])}</b>\n{star}{link}: {snippet}"
+    if theme.get("follows"):
+        out = f"↺ <i>Follow-up to: {_esc(theme['follows'][:120])}</i>\n" + out
+    if (theme.get("boost") or 0) >= 0.3:
+        out += "\n<i>↑ ranked higher from your votes</i>"
     if getattr(t, "quote_text", None):
         qa = f"@{_esc(t.quote_author)}: " if getattr(t, "quote_author", None) else ""
         out += f"\n↪ <i>{qa}{_esc(tidy_tweet_text(t.quote_text).replace(chr(10), ' ')[:200])}</i>"

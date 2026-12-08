@@ -31,3 +31,45 @@ def load_important() -> dict[str, str]:
     with get_session() as session:
         rows = session.exec(select(AccountSetting).where(AccountSetting.important == True)).all()  # noqa: E712
     return {r.handle.lower(): (r.color or DEFAULT_COLOR) for r in rows}
+
+
+def mark_important(handle: str) -> bool:
+    """Make an account a VIP (auto color). Shared by the Accounts page and the Telegram bot."""
+    from sqlmodel import select
+
+    from db.models import AccountSetting
+    from db.session import get_session, get_settings
+
+    handle = (handle or "").strip().lstrip("@")
+    if not handle:
+        return False
+    with get_session() as s:
+        rows = s.exec(select(AccountSetting)).all()
+        used = [r.color for r in rows if r.important and r.color]
+        row = next((r for r in rows if r.handle.lower() == handle.lower()), None)
+        if row is None:
+            row = AccountSetting(handle=handle, max_tweets=get_settings(s).max_tweets_per_account)
+        if not row.important:
+            row.important = True
+            row.color = row.color or pick_color(used)
+        s.add(row)
+        s.commit()
+    return True
+
+
+def exclude_account(handle: str, note: str | None = None) -> bool:
+    """Add an account to the scrape blocklist. Shared by the Accounts page and the bot."""
+    from sqlmodel import select
+
+    from db.models import ExcludedAccount
+    from db.session import get_session
+
+    handle = (handle or "").strip().lstrip("@")
+    if not handle:
+        return False
+    with get_session() as s:
+        exists = s.exec(select(ExcludedAccount).where(ExcludedAccount.handle == handle)).first()
+        if not exists:
+            s.add(ExcludedAccount(handle=handle, note=(note or "").strip() or None))
+            s.commit()
+    return True

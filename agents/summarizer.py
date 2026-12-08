@@ -273,6 +273,7 @@ class Summarizer(Agent):
         and nudges each score by the author's learned per-account bias.
         """
         system = self._radar_score_system(topics)
+        self._raw_scores: dict[str, float] = {}
         if profile is not None:
             system += profile.prompt_block()
         scores: dict[str, float] = {}
@@ -297,6 +298,7 @@ class Summarizer(Agent):
                         pass
             for i, t in enumerate(batch):
                 score = by_idx.get(i, 0.0)
+                self._raw_scores[t.tweet_id] = score
                 scores[t.tweet_id] = profile.adjust(t.handle, score) if profile else score
         return scores
 
@@ -364,12 +366,17 @@ class Summarizer(Agent):
             picks = by_score(tweets)[:min(keep, 5)]
 
         whys = self._why_lines(picks)
+        from agents.picks import follow_ups
+        follows = follow_ups(picks)                      # {tweet_id: "earlier why · Mon"}
+        raw = getattr(self, "_raw_scores", {})
         state.themes = [
             ThemeCluster(
                 title=f"@{t.handle}",
                 summary=whys.get(t.tweet_id, "") or full_text(t, 120),
                 tweet_ids=[t.tweet_id],
                 score=scores.get(t.tweet_id, 0.0),
+                boost=round(scores.get(t.tweet_id, 0.0) - raw.get(t.tweet_id, scores.get(t.tweet_id, 0.0)), 2),
+                follows=follows.get(t.tweet_id),
             )
             for t in picks
         ]

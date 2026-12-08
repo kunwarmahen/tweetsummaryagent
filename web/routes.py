@@ -386,20 +386,8 @@ def remove_account_limit(limit_id: int):
 
 @router.post("/accounts/important")
 def mark_important(handle: str = Form(...)):
-    from agents.priority import pick_color
-    handle = handle.strip().lstrip("@")
-    if handle:
-        with get_session() as s:
-            rows = s.exec(select(AccountSetting)).all()
-            used = [r.color for r in rows if r.important and r.color]
-            row = next((r for r in rows if r.handle.lower() == handle.lower()), None)
-            if row is None:
-                row = AccountSetting(handle=handle, max_tweets=get_settings(s).max_tweets_per_account)
-            if not row.important:
-                row.important = True
-                row.color = row.color or pick_color(used)
-            s.add(row)
-            s.commit()
+    from agents.priority import mark_important as _mark
+    _mark(handle)
     return RedirectResponse("/accounts", status_code=303)
 
 
@@ -427,13 +415,8 @@ def unset_important(acc_id: int):
 
 @router.post("/accounts/exclude")
 def add_exclude(handle: str = Form(...), note: str = Form("")):
-    handle = handle.strip().lstrip("@")
-    if handle:
-        with get_session() as s:
-            exists = s.exec(select(ExcludedAccount).where(ExcludedAccount.handle == handle)).first()
-            if not exists:
-                s.add(ExcludedAccount(handle=handle, note=note.strip() or None))
-                s.commit()
+    from agents.priority import exclude_account
+    exclude_account(handle, note)
     return RedirectResponse("/accounts", status_code=303)
 
 

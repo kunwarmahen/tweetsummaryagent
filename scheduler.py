@@ -70,6 +70,19 @@ def _daily_checks() -> None:
         health.check_quiet_accounts()
     except Exception:
         logger.exception("Quiet-account check failed")
+    # Monthly following-list cleanup report, on the 1st (in the configured timezone).
+    try:
+        with get_session() as s:
+            tz = _resolve_tz(get_settings(s).timezone)
+        if datetime.now(tz).day == 1:
+            from agents import accounts_report, telegram
+            from config import settings as env
+            if env.telegram_bot_token and env.telegram_chat_id:
+                for text, kb in accounts_report.messages(accounts_report.build()):
+                    telegram.send_message(env.telegram_bot_token, env.telegram_chat_id, text,
+                                          reply_markup=kb, silent=kb is not None)
+    except Exception:
+        logger.exception("Monthly accounts report failed")
 
 
 def _collect_job() -> None:

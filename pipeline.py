@@ -692,6 +692,7 @@ def deliver(min_window_hours: int | None = None) -> DigestRun | None:
         state.snapshot(settings.data_dir, "1_collected")
         _run_stages(ctx, state, start_after=None)   # deliver=True → reporter sends
         _persist_tweets(run_id, state)              # commit dedup: today's set is now "seen"
+        _record_picks(run_id, state)
         _update_trends(run_id, state, app_settings, index_themes=True)
         _finish_run_row(run_id, state, RunStatus.success, None)
         logger.info("=== Delivered run %s: %d tweets, %d themes -> %s (emailed=%s, telegram=%s) ===",
@@ -703,6 +704,15 @@ def deliver(min_window_hours: int | None = None) -> DigestRun | None:
         logger.exception("Delivery run %s failed", run_id)
         raise
     return state
+
+
+def _record_picks(run_id: int, state: DigestRun) -> None:
+    """Remember what was delivered (story continuity, accounts report). Never fails a delivery."""
+    try:
+        from agents import picks
+        picks.record_delivered(run_id, state)
+    except Exception:
+        logger.exception("Could not record delivered picks for run %s", run_id)
 
 
 def _latest_failed_run_id() -> int | None:

@@ -143,6 +143,16 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_picks_backfill(_args: argparse.Namespace) -> int:
+    """Record past delivered radar picks (story continuity + accounts report)."""
+    from agents import picks
+    from db.session import init_db
+
+    init_db()
+    print(f"Done. {picks.backfill()} past picks recorded.")
+    return 0
+
+
 def cmd_process(_args: argparse.Namespace) -> int:
     """Phase 2: rebuild the live draft digest from the archive (render only, no delivery)."""
     import logging
@@ -319,6 +329,8 @@ def build_parser() -> argparse.ArgumentParser:
                           help="scan each account's whole time window instead of stopping at "
                                "already-archived tweets (one-off catch-up after a scraping gap)")
     ingest_p.set_defaults(func=cmd_ingest)
+    sub.add_parser("picks-backfill", help="Record past delivered radar picks from snapshots"
+                   ).set_defaults(func=cmd_picks_backfill)
     sub.add_parser("process", help="Phase 2: refresh the live draft digest (render, no send)"
                    ).set_defaults(func=cmd_process)
     sub.add_parser("deliver", help="Phase 3: finalize + send the day's digest from the archive"

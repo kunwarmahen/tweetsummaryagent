@@ -39,6 +39,8 @@ class ThemeCluster:
     summary: str
     tweet_ids: list[str] = field(default_factory=list)
     score: float = 0.0   # radar: model's 0-10 "would you regret missing this" rating
+    boost: float = 0.0   # radar: how much your 👍/👎 history moved that score
+    follows: Optional[str] = None   # radar: "earlier pick's why-line · Mon" when this continues it
 
 
 @dataclass

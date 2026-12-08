@@ -23,3 +23,10 @@ def _no_real_feedback(monkeypatch):
     """Radar scoring reads the reader's 👍/👎 from the DB; keep tests off the real database."""
     from agents import feedback
     monkeypatch.setattr(feedback, "load_profile", lambda days=30: feedback.FeedbackProfile())
+
+
+@pytest.fixture(autouse=True)
+def _no_real_pick_history(monkeypatch):
+    """Radar labels follow-up stories from delivered-pick history; keep tests off the real DB."""
+    from agents import picks
+    monkeypatch.setattr(picks, "follow_ups", lambda tweets, **k: {})

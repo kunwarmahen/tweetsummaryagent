@@ -28,10 +28,14 @@
             <div style="font-size:17px;font-weight:650;line-height:1.35;color:{{ p.color or '#b8391a' }};margin-bottom:8px;">
               {{ p.why }}
             </div>
+            {% if p.follows %}
+            <div style="font-size:12px;color:#8899a6;margin:-4px 0 8px;">↺ Follow-up to: {{ p.follows|truncate(120, True) }}</div>
+            {% endif %}
             <div style="border-left:3px solid {{ p.color or '#e1e8ed' }};padding-left:12px;">
               <div style="font-size:13px;color:#536471;margin-bottom:3px;">
                 {% if p.vip %}⭐ {% endif %}<a href="{{ p.tweet.url or ('https://x.com/' ~ p.tweet.handle) }}" style="color:{{ p.color or '#1d9bf0' }};font-weight:600;text-decoration:none;">@{{ p.tweet.handle }}</a>
                 <span style="color:#8899a6;margin-left:8px;">{{ p.tweet.likes }}&#9829; &middot; {{ p.tweet.retweets }}&#8635;</span>
+                {% if p.boost and p.boost >= 0.3 %}<span style="color:#1d9bf0;margin-left:8px;font-size:12px;" title="Your 👍/👎 history moved this score by {{ '%+.1f'|format(p.boost) }}">↑ ranked higher from your votes</span>{% endif %}
               </div>
               <div style="font-size:15px;line-height:1.5;">{{ p.tweet.text|tidy|e|replace('\n', '<br>'|safe) }}</div>
               {% if p.tweet.quote_text %}
