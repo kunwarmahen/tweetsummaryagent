@@ -127,3 +127,65 @@ def test_poll_once_raises_on_fetch_failure_and_survives_bad_update(mem_db, monke
     assert bot.poll_once("tok", "42", timeout=0) == 1                 # logged, not fatal
     with Session(mem_db) as s:
         assert s.get(AppSettings, 1).telegram_update_offset == 21     # moved past it
+
+
+# ---- /who without knowing the exact spelling ----
+
+@pytest.fixture
+def named_db(mem_db):
+    with Session(mem_db) as s:
+        s.add(RawTweet(tweet_id="9", handle="SemiAnalysis_", author_name="SemiAnalysis",
+                       text="x", created_at=datetime.utcnow()))
+        s.add(RawTweet(tweet_id="10", handle="semianalysis_jobs", author_name="SA Careers",
+                       text="y", created_at=datetime.utcnow()))
+        s.add(RawTweet(tweet_id="11", handle="AswathDamodaran", author_name="Aswath Damodaran",
+                       text="z", created_at=datetime.utcnow()))
+        s.commit()
+    return mem_db
+
+
+def test_resolve_handle_is_forgiving(named_db):
+    assert bot.resolve_handle("@semianalysis_") == ["SemiAnalysis_"]        # exact, any case
+    assert bot.resolve_handle("SEMIANALYSIS") == ["SemiAnalysis_"]          # underscore ignored
+    assert set(bot.resolve_handle("semi")) == {"SemiAnalysis_", "semianalysis_jobs"}
+    assert bot.resolve_handle("aswath damodaran") == ["AswathDamodaran"]   # display name
+    assert bot.resolve_handle("damodoran") == ["AswathDamodaran"]          # typo → fuzzy
+    assert bot.resolve_handle("zzzz") == []
+
+
+def test_who_ambiguous_offers_buttons_then_button_answers(named_db, outbox, monkeypatch):
+    bot.handle_message("t", "42", msg("/who semi"))
+    kb = outbox[-1]["kb"]["inline_keyboard"]
+    datas = {b["callback_data"] for row in kb for b in row}
+    assert datas == {"who:SemiAnalysis_", "who:semianalysis_jobs"}
+
+    monkeypatch.setattr(telegram, "answer_callback", lambda *a: None)
+    bot.handle_button("t", "42", {"id": "q", "data": "who:SemiAnalysis_",
+                                  "message": {"chat": {"id": 42}}})
+    assert "👤 <b>@SemiAnalysis_</b>" in outbox[-1]["text"]
+
+
+def test_bare_who_suggests_vips_and_voted(named_db, outbox, monkeypatch):
+    monkeypatch.setattr("agents.priority.load_important", lambda: {"aswathdamodaran": "#f00"})
+    feedback.record("1", 1)                                   # a vote on SemiAnalysis_
+    bot.handle_message("t", "42", msg("/who"))
+    first_row = outbox[-1]["kb"]["inline_keyboard"][0]
+    assert [b["text"] for b in first_row] == ["@AswathDamodaran", "@SemiAnalysis_"]
+
+
+def test_who_as_reply_to_a_pick(named_db, outbox):
+    m = msg("/who")
+    m["reply_to_message"] = {"entities": [
+        {"type": "text_link", "url": "https://x.com/AswathDamodaran/status/123"}]}
+    bot.handle_message("t", "42", m)
+    assert "👤 <b>@AswathDamodaran</b>" in outbox[-1]["text"]
+
+
+def test_poll_routes_who_buttons(mem_db, monkeypatch, outbox):
+    called = []
+    monkeypatch.setattr(bot, "handle_button", lambda t, c, cq: called.append(cq["data"]))
+    monkeypatch.setattr(telegram, "poll_updates", lambda tok, offset=None, timeout=0: [
+        {"update_id": 30, "callback_query": {"id": "z", "data": "who:x",
+                                             "message": {"chat": {"id": 42}}}}])
+    bot.poll_once("tok", "42", timeout=0)
+    assert called == ["who:x"]

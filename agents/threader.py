@@ -27,6 +27,10 @@ def _parse(ts: str | None) -> datetime | None:
         return None
 
 
+def _id_order(tweet_id: str) -> int:
+    return int(tweet_id) if str(tweet_id).isdigit() else 0
+
+
 class ThreadStitcher(Agent):
     name = "threader"
 
@@ -49,7 +53,9 @@ class ThreadStitcher(Agent):
         merged: list[TweetItem] = []
         threads_found = 0
         for group in by_author.values():
-            group.sort(key=lambda t: _parse(t.created_at))
+            # Thread parts posted together often share a timestamp to the second; tweet ids
+            # (snowflakes) still increase in posting order, so they break the tie.
+            group.sort(key=lambda t: (_parse(t.created_at), _id_order(t.tweet_id)))
             run: list[TweetItem] = [group[0]]
             for t in group[1:]:
                 if joins(t, run[-1], gap_seconds):

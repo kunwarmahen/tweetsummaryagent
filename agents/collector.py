@@ -28,30 +28,67 @@ _HANDLE_RE = re.compile(r"@([A-Za-z0-9_]+)")
 _COUNT_RE = re.compile(r"([\d,.]+)")
 
 # JS run in-page to extract every visible tweet at once (robust + fast).
+#
+# Thread / reply detection: X dropped the "Replying to @x" label from with_replies timelines, so
+# we read its conversation markup instead. A tweet that continues the one above it has a short
+# vertical connector line at the very top of its avatar column, and connected tweets sit in
+# adjacent timeline cells (groups are separated by empty spacer cells). Walking each connected
+# group back to its first tweet gives `chainRoot`: the author whose post started the chain.
+#   chainRoot == the account itself  -> a self-thread continuation (stitched into one item)
+#   chainRoot == someone else        -> a reply in someone else's conversation (dropped)
+#   chainRoot === null with chained  -> the chain's start scrolled out of the virtualized list;
+#                                       the caller keeps whatever it recorded on an earlier pass.
 _EXTRACT_JS = """
-() => Array.from(document.querySelectorAll('article[data-testid="tweet"]')).map(a => {
-  const textEl = a.querySelector('[data-testid="tweetText"]');
-  const timeEl = a.querySelector('time');
-  const linkEl = timeEl ? timeEl.closest('a') : null;
-  const social = a.querySelector('[data-testid="socialContext"]');
-  const userName = a.querySelector('[data-testid="User-Name"]');
-  const likeEl = a.querySelector('[data-testid="like"]');
-  const rtEl = a.querySelector('[data-testid="retweet"]');
-  // "Replying to @handle" context → capture the first replied-to handle (innerText is robust).
-  let replyTo = null;
-  const rm = (a.innerText || '').match(/Replying to\\s+@(\\w+)/);
-  if (rm) replyTo = rm[1];
-  return {
-    text: textEl ? textEl.innerText : '',
-    datetime: timeEl ? timeEl.getAttribute('datetime') : null,
-    url: linkEl ? linkEl.href : null,
-    social: social ? social.innerText : null,
-    userName: userName ? userName.innerText : null,
-    like: likeEl ? likeEl.getAttribute('aria-label') : null,
-    rt: rtEl ? rtEl.getAttribute('aria-label') : null,
-    replyTo: replyTo,
+() => {
+  const handleOf = a => {
+    const un = a.querySelector('[data-testid="User-Name"]');
+    const line = un ? un.innerText.split('\\n').find(s => s.startsWith('@')) : null;
+    return line ? line.slice(1) : null;
   };
-})
+  const hasTopConnector = a => {
+    const ar = a.getBoundingClientRect();
+    for (const el of a.querySelectorAll('div')) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.width <= 3 && r.height >= 2 && r.height <= 24 &&
+          r.top - ar.top <= 4 && r.left - ar.left < 80) return true;
+    }
+    return false;
+  };
+  const out = [];
+  let prevWasTweet = false, root = null;
+  for (const cell of document.querySelectorAll('[data-testid="cellInnerDiv"]')) {
+    const a = cell.querySelector('article[data-testid="tweet"]');
+    if (!a) { prevWasTweet = false; root = null; continue; }
+    const author = handleOf(a);
+    const chained = hasTopConnector(a);
+    if (!chained) root = author;                 // starts a new group
+    else if (!prevWasTweet) root = null;         // its predecessor isn't rendered
+    prevWasTweet = true;
+
+    const textEl = a.querySelector('[data-testid="tweetText"]');
+    const timeEl = a.querySelector('time');
+    const linkEl = timeEl ? timeEl.closest('a') : null;
+    const social = a.querySelector('[data-testid="socialContext"]');
+    const userName = a.querySelector('[data-testid="User-Name"]');
+    const likeEl = a.querySelector('[data-testid="like"]');
+    const rtEl = a.querySelector('[data-testid="retweet"]');
+    // Explicit "Replying to @handle" context, where X still renders it.
+    const rm = (a.innerText || '').match(/Replying to\\s+@(\\w+)/);
+    out.push({
+      text: textEl ? textEl.innerText : '',
+      datetime: timeEl ? timeEl.getAttribute('datetime') : null,
+      url: linkEl ? linkEl.href : null,
+      social: social ? social.innerText : null,
+      userName: userName ? userName.innerText : null,
+      like: likeEl ? likeEl.getAttribute('aria-label') : null,
+      rt: rtEl ? rtEl.getAttribute('aria-label') : null,
+      replyTo: rm ? rm[1] : null,
+      chained: chained,
+      chainRoot: chained ? root : null,
+    });
+  }
+  return out;
+}
 """
 
 _FOLLOWING_JS = """
@@ -176,6 +213,8 @@ class Collector(Agent):
                 item = self._to_item(raw, fallback_handle=handle)
                 if item is None or item.created_at is None:
                     continue
+                if raw.get("chained") and not raw.get("chainRoot") and not raw.get("replyTo"):
+                    continue   # chain start unmounted: classified on an earlier pass, if ever
                 if with_replies:
                     # with_replies interleaves others' tweets and conversational replies;
                     # keep only this author's originals + self-reply thread parts.
@@ -210,7 +249,9 @@ class Collector(Agent):
             author_name = user_name.split("\n")[0].strip() or None
         social = (raw.get("social") or "").lower()
         is_rt = "repost" in social or "retweet" in social
-        reply_to = raw.get("replyTo")
+        # An explicit "Replying to" label wins; otherwise the conversation connector tells us
+        # whose chain this tweet continues (see _EXTRACT_JS).
+        reply_to = raw.get("replyTo") or (raw.get("chainRoot") if raw.get("chained") else None)
         is_self_reply = bool(reply_to) and reply_to.lower() == author_handle.lower()
         return TweetItem(
             tweet_id=m.group(1),

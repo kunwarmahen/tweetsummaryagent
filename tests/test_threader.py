@@ -63,3 +63,20 @@ def test_retweets_and_undated_pass_through(make_ctx):
     ]
     ThreadStitcher(ctx).run(st)
     assert {t.tweet_id for t in st.filtered_tweets} == {"rt", "nd"}
+
+
+def test_same_second_thread_parts_keep_posting_order(make_ctx):
+    """Threads posted at once share a timestamp; tweet ids (snowflakes) break the tie."""
+    ctx = make_ctx(thread_mode=ThreadMode.reply, thread_gap_minutes=10)
+    st = DigestRun()
+    same = _ts(BASE, 0)
+    st.filtered_tweets = [   # archive order is newest-first, i.e. reversed
+        TweetItem("1003", "alice", "part 3", created_at=same, is_self_reply=True),
+        TweetItem("1002", "alice", "part 2", created_at=same, is_self_reply=True),
+        TweetItem("1001", "alice", "part 1", created_at=same),
+    ]
+    ThreadStitcher(ctx).run(st)
+    assert len(st.filtered_tweets) == 1
+    t = st.filtered_tweets[0]
+    assert t.tweet_id == "1001" and t.member_ids == ["1001", "1002", "1003"]
+    assert t.text.startswith("part 1")

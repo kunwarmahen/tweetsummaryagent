@@ -74,3 +74,59 @@ def test_advance_cursor_persists_round_robin_offset(make_ctx, mem_db):
     c._advance_cursor(7)               # next run should resume from offset 7
     with Session(mem_db) as s:
         assert s.get(AppSettings, 1).collect_cursor == 7
+
+
+# ---- conversation-connector thread detection (X no longer shows "Replying to" here) ----
+
+def test_to_item_chain_rooted_at_self_is_self_reply(make_ctx):
+    c = Collector(make_ctx())
+    item = c._to_item(_raw(chained=True, chainRoot="Alice"), fallback_handle="alice")
+    assert item.reply_to == "Alice" and item.is_self_reply is True
+
+
+def test_to_item_chain_rooted_at_other_is_reply_to_them(make_ctx):
+    c = Collector(make_ctx())
+    item = c._to_item(_raw(chained=True, chainRoot="bob"), fallback_handle="alice")
+    assert item.reply_to == "bob" and item.is_self_reply is False
+
+
+def test_to_item_explicit_label_wins_and_unchained_is_original(make_ctx):
+    c = Collector(make_ctx())
+    assert c._to_item(_raw(replyTo="carol", chained=True, chainRoot="alice"),
+                      fallback_handle="alice").reply_to == "carol"
+    assert c._to_item(_raw(chained=False, chainRoot=None), fallback_handle="alice").reply_to is None
+
+
+class _FakePage:
+    def __init__(self, rows):
+        self.rows = rows
+    def goto(self, *a, **k): pass
+    def wait_for_selector(self, *a, **k): pass
+    def wait_for_timeout(self, *a, **k): pass
+    def evaluate(self, js): return self.rows
+    class mouse:
+        @staticmethod
+        def wheel(*a, **k): pass
+
+
+def _row(tid, author, chained=False, root=None):
+    return _raw(url=f"https://x.com/{author}/status/{tid}", userName=f"{author}\n@{author}",
+                datetime="2099-01-01T00:00:00.000Z", text=f"t{tid}", chained=chained, chainRoot=root)
+
+
+def test_with_replies_keeps_threads_drops_conversations(make_ctx, monkeypatch):
+    from datetime import datetime, timezone
+    c = Collector(make_ctx(max_tweets_per_account=50), skip_known=False)
+    monkeypatch.setattr(c, "_scroll", lambda page, rounds: None)
+    rows = [
+        _row(1, "alice"),                                   # original, starts a thread
+        _row(2, "alice", chained=True, root="alice"),       # thread part 2
+        _row(3, "bob"),                                     # someone else's post…
+        _row(4, "alice", chained=True, root="bob"),         # …and alice's reply in it
+        _row(5, "alice", chained=True, root=None),          # chain start scrolled away
+    ]
+    items = c._scrape_account(_FakePage(rows), "alice", datetime(2000, 1, 1, tzinfo=timezone.utc),
+                              with_replies=True)
+    by_id = {t.tweet_id: t for t in items}
+    assert set(by_id) == {"1", "2"}
+    assert by_id["2"].is_self_reply and not by_id["1"].is_self_reply

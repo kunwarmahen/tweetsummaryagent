@@ -7,7 +7,10 @@ reply right away. Only the configured chat is served; everyone else is ignored.
 Commands:
   /more [n]        the next-best tweets that didn't make the last digest (votable)
   /search <words>  search the archive; add @handle to restrict to one account
-  /who <handle>    an account's recent tweets, volume, and your votes on it
+  /who [name]      an account's recent tweets, volume, and your votes on it. Loose names
+                   work ('semi' finds @SemiAnalysis_); several matches come back as buttons;
+                   bare /who offers buttons for your key accounts; replying /who to a pick
+                   looks up that pick's author
   /help            this list
 """
 from __future__ import annotations
@@ -18,6 +21,7 @@ import threading
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy import case
 from sqlmodel import func, select
 
 from agents import feedback, telegram
@@ -37,7 +41,8 @@ HELP = (
     "📡 <b>Radar bot</b>\n"
     "/more — next-best tweets that didn't make the last digest (add a number, e.g. /more 8)\n"
     "/search words — search your saved tweets (add @handle to narrow to one account)\n"
-    "/who handle — an account's recent tweets and how you've rated it\n"
+    "/who name — an account's recent tweets and how you've rated it (part of a name is fine; "
+    "or reply to a pick with /who)\n"
     "Tap 👍/👎 under any pick to teach the radar your taste."
 )
 
@@ -150,6 +155,9 @@ def search(query: str, limit: int = _SEARCH_LIMIT) -> list[RawTweet]:
             handle = tok[1:]
         else:
             words.append(tok)
+    if handle:
+        resolved = resolve_handle(handle)
+        handle = resolved[0] if len(resolved) == 1 else handle
     q = select(RawTweet)
     if handle:
         q = q.where(func.lower(RawTweet.handle) == handle.lower())
@@ -174,6 +182,108 @@ def cmd_search(token: str, chat_id: str, arg: str) -> None:
     _send_long(token, chat_id, f"🔍 <b>{_esc(arg)}</b> — {len(rows)} newest matches", blocks)
 
 
+def _norm(s: str) -> str:
+    return "".join(ch for ch in (s or "").lower() if ch.isalnum())
+
+
+def _known_accounts() -> list[tuple[str, str, int]]:
+    """(handle, display name, tweets saved in the last 30 days) for every archived account."""
+    since = datetime.utcnow() - timedelta(days=30)
+    recent = func.sum(case((RawTweet.created_at >= since, 1), else_=0))
+    with get_session() as s:
+        rows = s.exec(select(RawTweet.handle, func.max(RawTweet.author_name), recent)
+                      .group_by(RawTweet.handle)).all()
+    return [(h, n or "", c or 0) for h, n, c in rows]
+
+
+def resolve_handle(query: str, limit: int = 6) -> list[str]:
+    """Turn a loosely typed name into archived handles, best first.
+
+    Case, '@', underscores and punctuation are ignored, the display name counts as well as the
+    handle ('semianalysis', 'semi', 'Semi Analysis' all find @SemiAnalysis_), and near-misses
+    are caught by fuzzy matching ('semianalisys'). An exact match returns just that handle.
+    """
+    import difflib
+
+    q = _norm(query)
+    if not q:
+        return []
+    accounts = _known_accounts()
+    by_activity = sorted(accounts, key=lambda a: a[2], reverse=True)
+    exact = [h for h, n, _ in by_activity if _norm(h) == q]
+    if exact:
+        return exact[:1]
+    partial = [h for h, n, _ in by_activity if q in _norm(h) or (n and q in _norm(n))]
+    if partial:
+        return partial[:limit]
+    keys: dict[str, str] = {}
+    for h, n, _ in by_activity:
+        keys.setdefault(_norm(h), h)
+        if n:
+            keys.setdefault(_norm(n), h)
+    # Typo tolerance: keep only candidates nearly as close as the best one, so 'damodoran' finds
+    # AswathDamodaran without dragging in every handle that merely starts with 'dam'.
+    def closeness(k: str) -> float:
+        # Best match of q against any same-length stretch of k, so a typo of *part* of a long
+        # name ('damodoran' inside 'aswathdamodaran') scores as well as a typo of the whole.
+        if len(k) <= len(q):
+            return difflib.SequenceMatcher(None, q, k).ratio()
+        return max(difflib.SequenceMatcher(None, q, k[i:i + len(q)]).ratio()
+                   for i in range(len(k) - len(q) + 1))
+
+    scored = sorted(((closeness(k), k) for k in keys), reverse=True)
+    scored = [(r, k) for r, k in scored if r >= 0.75]
+    out: list[str] = []
+    for r, k in scored:
+        if r < scored[0][0] - 0.08:
+            break
+        if keys[k] not in out:
+            out.append(keys[k])
+    return out[:limit]
+
+
+def suggested_accounts(limit: int = 8) -> list[str]:
+    """Accounts worth a tap from a bare /who: VIPs, then ones you've voted on, then the busiest."""
+    from agents.priority import load_important
+
+    out: list[str] = []
+    accounts = _known_accounts()
+    canon = {h.lower(): h for h, _, _ in accounts}
+    for h in load_important():
+        if h in canon:
+            out.append(canon[h])
+    with get_session() as s:
+        voted = s.exec(select(PickFeedback.handle, func.count(PickFeedback.id))
+                       .group_by(PickFeedback.handle)
+                       .order_by(func.count(PickFeedback.id).desc())).all()
+    out += [canon[h.lower()] for h, _ in voted if h and h.lower() in canon]
+    out += [h for h, _, _ in sorted(accounts, key=lambda a: a[2], reverse=True)]
+    seen, picked = set(), []
+    for h in out:
+        if h.lower() not in seen:
+            seen.add(h.lower())
+            picked.append(h)
+    return picked[:limit]
+
+
+def _who_buttons(handles: list[str]) -> dict:
+    rows = [[{"text": f"@{h}", "callback_data": f"who:{h}"[:64]} for h in handles[i:i + 2]]
+            for i in range(0, len(handles), 2)]
+    return {"inline_keyboard": rows}
+
+
+def _handle_from_reply(msg: dict) -> str | None:
+    """The tweet author of a bot message the user replied to (picks link to x.com/<handle>/status)."""
+    import re
+
+    rep = msg.get("reply_to_message") or {}
+    for ent in rep.get("entities") or []:
+        m = re.search(r"(?:x|twitter)\.com/([A-Za-z0-9_]+)/status/", ent.get("url") or "")
+        if m:
+            return m.group(1)
+    return None
+
+
 def who(handle: str, days: int = 30) -> dict | None:
     handle = handle.lstrip("@").strip()
     if not handle:
@@ -195,12 +305,29 @@ def who(handle: str, days: int = 30) -> dict | None:
             "bias": bias}
 
 
-def cmd_who(token: str, chat_id: str, arg: str) -> None:
-    info = who(arg)
-    if info is None:
+def cmd_who(token: str, chat_id: str, arg: str, msg: dict | None = None) -> None:
+    query = arg.strip() or (_handle_from_reply(msg) if msg else None) or ""
+    if not query:
+        picks = suggested_accounts()
         telegram.send_message(token, chat_id,
-                              "Usage: /who handle" if not arg.strip()
-                              else f"No saved tweets from @{_esc(arg.lstrip('@'))}.")
+                              "Which account? Tap one, type part of a name (/who semi), or reply "
+                              "to a pick with /who.", reply_markup=_who_buttons(picks) if picks else None)
+        return
+    matches = resolve_handle(query)
+    if not matches:
+        telegram.send_message(token, chat_id, f"No saved account looks like <b>{_esc(query)}</b>.")
+        return
+    if len(matches) > 1:
+        telegram.send_message(token, chat_id, f"Several accounts match <b>{_esc(query)}</b>:",
+                              reply_markup=_who_buttons(matches))
+        return
+    _send_who(token, chat_id, matches[0])
+
+
+def _send_who(token: str, chat_id: str, handle: str) -> None:
+    info = who(handle)
+    if info is None:
+        telegram.send_message(token, chat_id, f"No saved tweets from @{_esc(handle)}.")
         return
     tz = _tz()
     rating = f"👍 {info['up']} · 👎 {info['down']}"
@@ -210,6 +337,17 @@ def cmd_who(token: str, chat_id: str, arg: str) -> None:
               f"{info['count']} tweets saved in the last {info['days']} days · your votes: {rating}")
     blocks = [_line(r.handle, r.text, r.url, _when(r.created_at, tz)) for r in info["recent"]]
     _send_long(token, chat_id, header, blocks)
+
+
+def handle_button(token: str, chat_id: str, cq: dict) -> None:
+    """Non-vote inline buttons — currently the /who account chooser ('who:<handle>')."""
+    msg = cq.get("message") or {}
+    data = cq.get("data") or ""
+    if str((msg.get("chat") or {}).get("id")) != str(chat_id) or not data.startswith("who:"):
+        telegram.answer_callback(token, cq["id"], "")
+        return
+    telegram.answer_callback(token, cq["id"], "")
+    _send_who(token, chat_id, data[4:])
 
 
 COMMANDS = {"more": cmd_more, "search": cmd_search, "who": cmd_who,
@@ -231,7 +369,10 @@ def handle_message(token: str, chat_id: str, msg: dict) -> bool:
         telegram.send_message(token, chat_id, "Unknown command.\n\n" + HELP)
         return True
     logger.info("Bot command /%s %s", name, arg)
-    fn(token, chat_id, arg)
+    if fn is cmd_who:
+        cmd_who(token, chat_id, arg, msg)
+    else:
+        fn(token, chat_id, arg)
     return True
 
 
@@ -248,8 +389,11 @@ def poll_once(token: str, chat_id: str, timeout: int = LONG_POLL_SECONDS) -> int
         return 0
     for u in updates:
         try:
-            if u.get("callback_query"):
-                feedback.handle_press(token, chat_id, u["callback_query"])
+            cq = u.get("callback_query")
+            if cq and (cq.get("data") or "").startswith("who:"):
+                handle_button(token, chat_id, cq)
+            elif cq:
+                feedback.handle_press(token, chat_id, cq)
             elif u.get("message"):
                 handle_message(token, chat_id, u["message"])
         except Exception:
