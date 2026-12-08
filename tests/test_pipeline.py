@@ -5,7 +5,7 @@ from db.models import AppSettings, ClusteringMethod, DigestStyle
 
 
 def test_to_namespace_applies_overrides_and_preserves_enums():
-    ns = pipeline._to_namespace(AppSettings(), {
+    ns = pipeline.records.to_namespace(AppSettings(), {
         "digest_style": DigestStyle.highlights,
         "topics_override": ["ai", "macro"],
         "deliver": False,
@@ -20,7 +20,7 @@ def test_to_namespace_applies_overrides_and_preserves_enums():
 def test_effective_topics_prefers_override():
     from types import SimpleNamespace
     ns = SimpleNamespace(topics_override=["x", "y"])
-    assert pipeline._effective_topics(ns) == ["x", "y"]
+    assert pipeline.records.effective_topics(ns) == ["x", "y"]
 
 
 def test_load_replay_state_and_replayable(tmp_path, monkeypatch):
@@ -32,6 +32,6 @@ def test_load_replay_state_and_replayable(tmp_path, monkeypatch):
         "filtered_tweets": [{"tweet_id": "1", "handle": "alice", "text": "hi"}],
     }))
     assert pipeline.is_replayable(7) is True
-    state = pipeline._load_replay_state(7)
+    state = pipeline.phases.load_replay_state(7)
     assert [t.handle for t in state.filtered_tweets] == ["alice"]
     assert pipeline.is_replayable(999) is False

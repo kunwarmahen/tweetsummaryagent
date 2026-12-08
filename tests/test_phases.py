@@ -7,6 +7,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
 import pipeline
+from conftest import use_pipeline_db
 from agents.collector import Collector
 from db.models import DigestRun as DigestRunRow, RawTweet, RunStatus
 from state import DigestRun, TweetItem
@@ -18,7 +19,7 @@ def mem_db(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                            poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(pipeline, "get_session", lambda: Session(engine))
+    use_pipeline_db(monkeypatch, engine)
     return engine
 
 
@@ -34,7 +35,7 @@ def test_load_archive_window_respects_time_and_emits_aware_iso(mem_db):
     _archive(mem_db, "fresh", "alice", now - timedelta(hours=2))
     _archive(mem_db, "stale", "bob", now - timedelta(hours=50))
 
-    items = pipeline._load_archive_window(24)
+    items = pipeline.archive.load_archive_window(24)
     assert {i.tweet_id for i in items} == {"fresh"}        # stale dropped by window
     # created_at must be parseable as tz-aware so the Filter compares correctly
     parsed = datetime.fromisoformat(items[0].created_at.replace("Z", "+00:00"))
@@ -43,19 +44,19 @@ def test_load_archive_window_respects_time_and_emits_aware_iso(mem_db):
 
 def test_load_archive_window_maps_fields(mem_db):
     _archive(mem_db, "1", "alice", utcnow(), text="hello world")
-    (item,) = pipeline._load_archive_window(24)
+    (item,) = pipeline.archive.load_archive_window(24)
     assert item.handle == "alice" and item.text == "hello world"
 
 
 # ---------------------------------------------------------------- draft lifecycle
 def test_draft_row_helpers(mem_db):
-    assert pipeline._current_draft_id() is None
-    rid = pipeline._create_draft_row()
-    assert pipeline._current_draft_id() == rid
+    assert pipeline.records.current_draft_id() is None
+    rid = pipeline.records.create_draft_row()
+    assert pipeline.records.current_draft_id() == rid
 
     state = DigestRun(run_id=rid)
     state.filtered_tweets = [TweetItem("1", "alice", "x"), TweetItem("2", "bob", "y")]
-    pipeline._update_draft_row(rid, state)
+    pipeline.records.update_draft_row(rid, state)
     with Session(mem_db) as s:
         row = s.get(DigestRunRow, rid)
     assert row.status == RunStatus.draft        # still a draft after refresh
@@ -64,14 +65,14 @@ def test_draft_row_helpers(mem_db):
 
 def test_delivery_finalizes_open_draft(mem_db):
     """A finalized (success) run is no longer the 'current draft'."""
-    rid = pipeline._create_draft_row()
-    assert pipeline._current_draft_id() == rid
+    rid = pipeline.records.create_draft_row()
+    assert pipeline.records.current_draft_id() == rid
     with Session(mem_db) as s:                  # simulate delivery finishing the run
         row = s.get(DigestRunRow, rid)
         row.status = RunStatus.success
         s.add(row)
         s.commit()
-    assert pipeline._current_draft_id() is None
+    assert pipeline.records.current_draft_id() is None
 
 
 # ---------------------------------------------------------------- delivery window
@@ -84,59 +85,59 @@ def _finished_delivery(engine, finished_at, emailed=True):
 def test_delivery_window_floor_when_recent_delivery(mem_db):
     """A recent delivery keeps the configured floor (24h)."""
     _finished_delivery(mem_db, utcnow() - timedelta(hours=6))
-    assert pipeline._delivery_window_hours(24) == 24
+    assert pipeline.records.delivery_window_hours(24) == 24
 
 
 def test_delivery_window_spans_gap_since_last_delivery(mem_db):
     """A delivery 40h ago widens the window past the floor so nothing in between is dropped."""
     _finished_delivery(mem_db, utcnow() - timedelta(hours=40))
-    assert pipeline._delivery_window_hours(24) >= 41        # gap + margin, beats the 24h floor
+    assert pipeline.records.delivery_window_hours(24) >= 41        # gap + margin, beats the 24h floor
 
 
 def test_delivery_window_ignores_undelivered_runs(mem_db):
     """Draft/non-emailed runs don't count as deliveries; with none, fall back to the floor."""
     _finished_delivery(mem_db, utcnow() - timedelta(hours=40), emailed=False)
-    assert pipeline._delivery_window_hours(24) == 24
+    assert pipeline.records.delivery_window_hours(24) == 24
 
 
 def test_delivery_window_min_hours_forces_catch_up(mem_db):
     """A one-off catch-up can force a wider reach than both floor and gap."""
     _finished_delivery(mem_db, utcnow() - timedelta(hours=2))
-    assert pipeline._delivery_window_hours(24, min_hours=72) == 72
+    assert pipeline.records.delivery_window_hours(24, min_hours=72) == 72
 
 
 # ---------------------------------------------------------------- run-lock collision
 def test_acquire_run_lock_skips_when_busy_and_not_waiting():
-    pipeline._run_lock.acquire()
+    pipeline.locks._run_lock.acquire()
     try:
-        assert pipeline._acquire_run_lock("X", 0) is False        # non-blocking + busy -> skip
+        assert pipeline.locks.acquire("X", 0) is False        # non-blocking + busy -> skip
     finally:
-        pipeline._run_lock.release()
+        pipeline.locks._run_lock.release()
 
 
 def test_acquire_run_lock_times_out_when_held():
-    pipeline._run_lock.acquire()
+    pipeline.locks._run_lock.acquire()
     try:
-        assert pipeline._acquire_run_lock("X", 0.05) is False      # bounded wait expires -> skip
+        assert pipeline.locks.acquire("X", 0.05) is False      # bounded wait expires -> skip
     finally:
-        pipeline._run_lock.release()
+        pipeline.locks._run_lock.release()
 
 
 def test_acquire_run_lock_succeeds_when_free():
-    assert pipeline._acquire_run_lock("X", 0) is True
-    pipeline._run_lock.release()
+    assert pipeline.locks.acquire("X", 0) is True
+    pipeline.locks._run_lock.release()
 
 
 def test_acquire_run_lock_waits_then_acquires_after_release():
     """A colliding phase that waits gets the lock once the holder releases (not dropped)."""
     import threading
 
-    pipeline._run_lock.acquire()
-    threading.Timer(0.05, pipeline._run_lock.release).start()
+    pipeline.locks._run_lock.acquire()
+    threading.Timer(0.05, pipeline.locks._run_lock.release).start()
     try:
-        assert pipeline._acquire_run_lock("X", 5) is True          # waited out the holder
+        assert pipeline.locks.acquire("X", 5) is True          # waited out the holder
     finally:
-        pipeline._run_lock.release()
+        pipeline.locks._run_lock.release()
 
 
 # ---------------------------------------------------------------- collector early-stop

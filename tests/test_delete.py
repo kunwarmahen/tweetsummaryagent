@@ -3,6 +3,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
 import pipeline
+from conftest import use_pipeline_db
 from db.models import DigestRun as DigestRunRow, RawTweet, RunStatus, Tweet
 
 
@@ -12,7 +13,7 @@ def env(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                            poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(pipeline, "get_session", lambda: Session(engine))
+    use_pipeline_db(monkeypatch, engine)
     monkeypatch.setattr(pipeline.settings, "data_dir", str(tmp_path))
     return engine, tmp_path
 

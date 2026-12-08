@@ -30,3 +30,12 @@ def _no_real_pick_history(monkeypatch):
     """Radar labels follow-up stories from delivered-pick history; keep tests off the real DB."""
     from agents import picks
     monkeypatch.setattr(picks, "follow_ups", lambda tweets, **k: {})
+
+
+def use_pipeline_db(monkeypatch, engine):
+    """Point every pipeline submodule's get_session at a test engine."""
+    from sqlmodel import Session
+
+    from pipeline import admin, archive, records
+    for mod in (admin, archive, records):
+        monkeypatch.setattr(mod, "get_session", lambda: Session(engine))

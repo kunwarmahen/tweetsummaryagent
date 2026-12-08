@@ -7,7 +7,7 @@ requires-python = ">=3.11"
 dependencies = [
     "playwright>=1.44",
     "browser-cookie3>=0.19",
-    "sqlmodel>=0.0.21,<=0.0.38",
+    "sqlmodel>=0.0.50",
     "pydantic-settings>=2.2",
     "ollama>=0.3.1",
     "fastapi>=0.111",
@@ -33,5 +33,5 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.setuptools]
-py-modules = ["main", "config", "state", "pipeline", "scheduler"]
-packages = ["db", "agents", "auth", "web"]
+py-modules = ["main", "config", "state", "scheduler", "timeutil"]
+packages = ["db", "agents", "auth", "web", "pipeline"]

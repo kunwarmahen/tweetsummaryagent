@@ -4,6 +4,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
 import pipeline
+from conftest import use_pipeline_db
 from db.models import (AppSettings, DailyStat, DigestRun as DigestRunRow, ExcludedAccount,
                        MetaDigest, RawTweet, RunStatus, Topic, Tweet)
 
@@ -14,7 +15,7 @@ def env(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                            poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(pipeline, "get_session", lambda: Session(engine))
+    use_pipeline_db(monkeypatch, engine)
     monkeypatch.setattr(pipeline.settings, "data_dir", str(tmp_path))
     return engine, tmp_path
 
@@ -64,6 +65,6 @@ def test_reset_wipes_run_data_keeps_config(env):
 
 
 def test_reset_refuses_while_running(env, monkeypatch):
-    monkeypatch.setattr(pipeline, "is_running", lambda: True)
+    monkeypatch.setattr(pipeline.locks, "is_running", lambda: True)
     with pytest.raises(RuntimeError):
         pipeline.reset_runs(backup=False)

@@ -55,7 +55,7 @@ run dropped); cross-day dedup still prevents re-sending anything already deliver
   summarize + deliver inline) — unchanged behavior, so single-job setups are unaffected.
 
 **Shared run-lock — scheduled phases *wait*, don't drop.** All pipeline entry points (collect,
-process, deliver, run, resume, replay) serialize on a single `pipeline._run_lock` so the scraper,
+process, deliver, run, resume, replay) serialize on a single `pipeline.locks._run_lock` so the scraper,
 draft refresh, and the UI "Run now" never touch the DB/archive concurrently. Each *scheduled* phase
 acquires it via `_acquire_run_lock(job, wait_seconds, critical=)` with a **bounded wait** so a
 collision runs the loser back-to-back instead of skipping it: deliver waits ~30 min (once-daily
@@ -122,7 +122,7 @@ Each stage writes a snapshot to `data/runs/<run_id>/` (`1_collected`, `2_filtere
 power three operations:
 
 - **Raw archive** — immediately after collection, every scraped tweet is appended to `raw_tweets`
-  (`pipeline._archive_raw`, idempotent by `tweet_id`). Because it runs before the filter and before
+  (`pipeline.archive.archive_raw`, idempotent by `tweet_id`). Because it runs before the filter and before
   any later stage can fail, the scrape is never lost even if summarization crashes.
 - **Resume** (`pipeline.resume`) — loads the *furthest-along* snapshot for a run and re-runs only
   the remaining stages, reusing the same `digest_runs` row (no re-scrape). The post-collection

@@ -47,7 +47,7 @@ def test_stage_plan_skips_up_to_start_after():
     """resume from 2a_threaded should run only clusterer(if on)/summarizer/reporter."""
     ctx = _ctx(stitch_threads=True, digest_style=DigestStyle.themed,
                clustering_method=ClusteringMethod.llm)
-    plan = pipeline._stage_plan(ctx)
+    plan = pipeline.phases.stage_plan(ctx)
     labels = [l for l, _, _ in plan]
     idx = labels.index("2a_threaded") + 1
     remaining = [(l, cond()) for l, cond, _ in plan[idx:]]
@@ -57,7 +57,7 @@ def test_stage_plan_skips_up_to_start_after():
 def test_stage_plan_full_run_from_collect():
     ctx = _ctx(stitch_threads=True, digest_style=DigestStyle.themed,
                clustering_method=ClusteringMethod.embedding)
-    plan = pipeline._stage_plan(ctx)
+    plan = pipeline.phases.stage_plan(ctx)
     # "1_collected" isn't a post-collection label -> run everything
     labels = [l for l, _, _ in plan]
     assert "1_collected" not in labels
