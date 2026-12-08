@@ -65,7 +65,26 @@ _EXTRACT_JS = """
     else if (!prevWasTweet) root = null;         // its predecessor isn't rendered
     prevWasTweet = true;
 
-    const textEl = a.querySelector('[data-testid="tweetText"]');
+    // A quoted post sits in a nested role="link" box with its own User-Name. Split the author's
+    // own words from the quoted post (a quote with no comment has no own text at all).
+    const quoteBox = el => {
+      const q = el.closest('div[role="link"]');
+      return q && a.contains(q) && q.querySelector('[data-testid="User-Name"]') ? q : null;
+    };
+    const texts = Array.from(a.querySelectorAll('[data-testid="tweetText"]'));
+    const textEl = texts.find(t => !quoteBox(t)) || null;
+    const quoteEl = texts.find(t => quoteBox(t)) || null;
+    let quoteAuthor = null;
+    if (quoteEl) {
+      const un = quoteBox(quoteEl).querySelector('[data-testid="User-Name"]');
+      const h = un ? un.innerText.split('\\n').find(s => s.startsWith('@')) : null;
+      quoteAuthor = h ? h.slice(1) : null;
+    }
+    const card = a.querySelector('[data-testid="card.wrapper"]');
+    const links = Array.from(new Set(Array.from(a.querySelectorAll('a[href^="https://t.co/"]'))
+      .filter(l => !quoteBox(l)).map(l => l.getAttribute('href'))));
+    const truncated = !!Array.from(a.querySelectorAll('[data-testid="tweet-text-show-more-link"], button, span'))
+      .find(x => !quoteBox(x) && /^show more$/i.test((x.innerText || '').trim()));
     const timeEl = a.querySelector('time');
     const linkEl = timeEl ? timeEl.closest('a') : null;
     const social = a.querySelector('[data-testid="socialContext"]');
@@ -83,6 +102,11 @@ _EXTRACT_JS = """
       like: likeEl ? likeEl.getAttribute('aria-label') : null,
       rt: rtEl ? rtEl.getAttribute('aria-label') : null,
       replyTo: rm ? rm[1] : null,
+      quoteText: quoteEl ? quoteEl.innerText : null,
+      quoteAuthor: quoteAuthor,
+      links: links,
+      card: card ? card.innerText.replace(/\\n+/g, ' · ').slice(0, 300) : null,
+      truncated: truncated,
       chained: chained,
       chainRoot: chained ? root : null,
     });
@@ -269,6 +293,11 @@ class Collector(Agent):
             likes=_parse_count(raw.get("like")),
             retweets=_parse_count(raw.get("rt")),
             is_retweet=is_rt,
+            quote_text=raw.get("quoteText") or None,
+            quote_author=raw.get("quoteAuthor") or None,
+            links=list(raw.get("links") or []),
+            card=raw.get("card") or None,
+            truncated=bool(raw.get("truncated")),
         )
 
     def run(self, state: DigestRun) -> DigestRun:

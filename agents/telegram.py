@@ -144,7 +144,13 @@ def format_radar_pick(theme: dict, important: dict[str, str] | None = None) -> s
     star = "⭐ " if t.handle.lower() in important else ""
     link = f'<a href="{_esc(t.url)}">@{handle}</a>' if t.url else f"@{handle}"
     snippet = _esc(tidy_tweet_text(t.text or "").replace("\n", " ")[:300])
-    return f"💡 <b>{_esc(theme['summary'])}</b>\n{star}{link}: {snippet}"
+    out = f"💡 <b>{_esc(theme['summary'])}</b>\n{star}{link}: {snippet}"
+    if getattr(t, "quote_text", None):
+        qa = f"@{_esc(t.quote_author)}: " if getattr(t, "quote_author", None) else ""
+        out += f"\n↪ <i>{qa}{_esc(tidy_tweet_text(t.quote_text).replace(chr(10), ' ')[:200])}</i>"
+    if getattr(t, "card", None):
+        out += f"\n🔗 {_esc(t.card[:140])}"
+    return out
 
 
 def send_radar(token: str, chat_id: str, themes: list[dict], date_str: str, total_tweets: int,

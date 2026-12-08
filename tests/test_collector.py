@@ -177,3 +177,19 @@ def test_scroll_stops_past_the_window_but_not_for_reposts(make_ctx, monkeypatch)
     scrolls.clear()
     c._scrape_account(_FakePage(rows + [_posts_row(1, "2001-01-01T00:00:00.000Z")]), "alice", cutoff)
     assert scrolls == []                           # an old ordinary post ends the window
+
+
+def test_extract_js_is_valid_javascript(tmp_path):
+    """The in-page extractor is JS inside a Python string; a single-escaped '\\n' becomes a raw
+    newline inside a JS string literal and only fails at scrape time. Catch it offline."""
+    import shutil
+    import subprocess
+
+    from agents.collector import _EXTRACT_JS, _FOLLOWING_JS
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    f = tmp_path / "x.js"
+    f.write_text(f"const a = {_EXTRACT_JS};\nconst b = {_FOLLOWING_JS};\n")
+    r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

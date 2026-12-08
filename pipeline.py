@@ -263,6 +263,8 @@ def _archive_raw(run_id: int | None, state: DigestRun) -> int:
                 text=t.text, url=t.url, created_at=_parse_created(t.created_at),
                 likes=t.likes, retweets=t.retweets, is_retweet=t.is_retweet,
                 reply_to=t.reply_to, is_self_reply=t.is_self_reply, run_id=run_id,
+                quote_text=t.quote_text, quote_author=t.quote_author,
+                links=" ".join(t.links) or None, card=t.card, truncated=t.truncated,
             ))
             added += 1
         session.commit()
@@ -438,6 +440,8 @@ def _load_archive_window(hours: int) -> list[TweetItem]:
             text=r.text, url=r.url, created_at=created, likes=r.likes,
             retweets=r.retweets, is_retweet=r.is_retweet,
             reply_to=r.reply_to, is_self_reply=r.is_self_reply,
+            quote_text=r.quote_text, quote_author=r.quote_author,
+            links=(r.links or "").split(), card=r.card, truncated=bool(r.truncated),
         ))
     return items
 

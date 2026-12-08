@@ -58,6 +58,13 @@ _MIGRATIONS = {
     "job_runs": {
         "digest_path": "VARCHAR",
     },
+    "raw_tweets": {
+        "quote_text": "VARCHAR",
+        "quote_author": "VARCHAR",
+        "links": "VARCHAR",
+        "card": "VARCHAR",
+        "truncated": "BOOLEAN DEFAULT 0",
+    },
 }
 
 

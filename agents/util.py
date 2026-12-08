@@ -69,3 +69,16 @@ def extract_json(text: str):
             except json.JSONDecodeError:
                 continue
     raise ValueError("No JSON found in model response")
+
+
+def full_text(t, limit: int | None = None) -> str:
+    """A tweet as the model should read it: the author's words, plus the post it quotes and
+    the title of any link preview — the substance often lives there ("This is good signal")."""
+    parts = [(t.text or "").strip()]
+    if getattr(t, "quote_text", None):
+        who = f"@{t.quote_author}" if getattr(t, "quote_author", None) else "a post"
+        parts.append(f"[quoting {who}: {t.quote_text.strip()}]")
+    if getattr(t, "card", None):
+        parts.append(f"[link: {t.card.strip()}]")
+    out = " ".join(p for p in parts if p).replace("\n", " ")
+    return out[:limit] if limit else out

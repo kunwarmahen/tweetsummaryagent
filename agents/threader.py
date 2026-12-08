@@ -95,4 +95,9 @@ class ThreadStitcher(Agent):
             retweets=max(t.retweets for t in run),
             is_retweet=False,
             member_ids=[t.tweet_id for t in run],
+            quote_text=next((t.quote_text for t in run if t.quote_text), None),
+            quote_author=next((t.quote_author for t in run if t.quote_text), None),
+            links=[l for t in run for l in t.links],
+            card=next((t.card for t in run if t.card), None),
+            truncated=any(t.truncated for t in run),
         )

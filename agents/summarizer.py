@@ -11,7 +11,7 @@ import math
 import ollama
 
 from agents.base import Agent
-from agents.util import extract_json
+from agents.util import extract_json, full_text
 from config import settings
 from db.models import DigestStyle
 from state import DigestRun, ThemeCluster, TweetItem
@@ -89,7 +89,7 @@ def _items_list(data) -> list:
 def _build_prompt(tweets: list[TweetItem], topics: list[str], max_themes: int) -> str:
     lines = []
     for i, t in enumerate(tweets, 1):
-        text = (t.text or "").replace("\n", " ").strip()[:_MAX_TEXT]
+        text = full_text(t, _MAX_TEXT).strip()
         lines.append(f"[{i}] @{t.handle}: {text}")
     listing = "\n".join(lines)
 
@@ -156,7 +156,7 @@ class Summarizer(Agent):
         self.log.info("Per-account digest for %d accounts", len(ranked))
         out: list[ThemeCluster] = []
         for handle, tws in ranked:
-            listing = "\n".join(f"- {(t.text or '').replace(chr(10), ' ')[:_MAX_TEXT]}" for t in tws)
+            listing = "\n".join(f"- {full_text(t, _MAX_TEXT)}" for t in tws)
             prompt = (
                 f"These are today's tweets from @{handle}:\n\n{listing}\n\n"
                 'Respond with JSON {"summary": "..."} — a 2-4 sentence neutral summary of what '
@@ -178,7 +178,7 @@ class Summarizer(Agent):
         top = sorted(state.filtered_tweets, key=lambda t: t.likes + t.retweets, reverse=True)
         top = top[:self.ctx.app_settings.max_themes]
         listing = "\n".join(
-            f"[{i}] @{t.handle}: {(t.text or '').replace(chr(10), ' ')[:_MAX_TEXT]}"
+            f"[{i}] @{t.handle}: {full_text(t, _MAX_TEXT)}"
             for i, t in enumerate(top, 1)
         )
         system = ("You write one-sentence highlights for individual tweets. "
@@ -251,7 +251,7 @@ class Summarizer(Agent):
         if not picks:
             return picks
         lines = [
-            f'[{i}] @{t.handle}: {(t.text or "").replace(chr(10), " ")[:_MAX_TEXT]}'
+            f'[{i}] @{t.handle}: {full_text(t, _MAX_TEXT)}'
             for i, t in enumerate(picks)
         ]
         prompt = (
@@ -280,7 +280,7 @@ class Summarizer(Agent):
             batch = tweets[start:start + self._RADAR_BATCH]
             lines = [
                 f'[{i}] @{t.handle} ({t.likes}L/{t.retweets}RT): '
-                f'{(t.text or "").replace(chr(10), " ")[:_MAX_TEXT]}'
+                f'{full_text(t, _MAX_TEXT)}'
                 for i, t in enumerate(batch)
             ]
             prompt = (
@@ -305,7 +305,7 @@ class Summarizer(Agent):
         if not picks:
             return {}
         lines = [
-            f'[{i}] @{t.handle}: {(t.text or "").replace(chr(10), " ")[:_MAX_TEXT]}'
+            f'[{i}] @{t.handle}: {full_text(t, _MAX_TEXT)}'
             for i, t in enumerate(picks)
         ]
         prompt = (
@@ -367,7 +367,7 @@ class Summarizer(Agent):
         state.themes = [
             ThemeCluster(
                 title=f"@{t.handle}",
-                summary=whys.get(t.tweet_id, "") or (t.text or "")[:120],
+                summary=whys.get(t.tweet_id, "") or full_text(t, 120),
                 tweet_ids=[t.tweet_id],
                 score=scores.get(t.tweet_id, 0.0),
             )
@@ -387,7 +387,7 @@ class Summarizer(Agent):
             cl_tweets = [by_id[i] for i in cl.tweet_ids if i in by_id]
             if not cl_tweets:
                 continue
-            listing = "\n".join(f"@{t.handle}: {(t.text or '').replace(chr(10), ' ')[:_MAX_TEXT]}"
+            listing = "\n".join(f"@{t.handle}: {full_text(t, _MAX_TEXT)}"
                                 for t in cl_tweets)
             prompt = (
                 f"These tweets belong to one theme:\n\n{listing}\n\n"

@@ -206,6 +206,11 @@ class RawTweet(SQLModel, table=True):
     is_retweet: bool = False
     reply_to: Optional[str] = None
     is_self_reply: bool = False
+    quote_text: Optional[str] = None
+    quote_author: Optional[str] = None
+    links: Optional[str] = None          # space-separated outbound links
+    card: Optional[str] = None           # link-preview card text
+    truncated: bool = False
     run_id: Optional[int] = Field(default=None, foreign_key="digest_runs.id")
     scraped_at: datetime = Field(default_factory=datetime.utcnow)
 

@@ -26,6 +26,11 @@ class TweetItem:
     reply_to: Optional[str] = None       # handle this tweet replies to (if any)
     is_self_reply: bool = False          # replies to its own author (thread continuation)
     member_ids: list[str] = field(default_factory=list)   # all source IDs when stitched
+    quote_text: Optional[str] = None     # the post this one quotes (its text)…
+    quote_author: Optional[str] = None   # …and that post's author handle
+    links: list[str] = field(default_factory=list)        # outbound links (t.co) in the post
+    card: Optional[str] = None           # link-preview card text (usually the article title)
+    truncated: bool = False              # timeline cut a long post short ("Show more")
 
 
 @dataclass

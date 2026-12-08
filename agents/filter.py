@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from sqlmodel import select
 
 from agents.base import Agent
+from agents.util import full_text
 from db.models import Tweet
 from db.session import get_session
 from state import DigestRun, TweetItem
@@ -45,7 +46,9 @@ class Filter(Agent):
             if t.tweet_id in seen or t.tweet_id in kept:
                 dropped_dup += 1
                 continue
-            if not (t.text or "").strip():
+            # Nothing to judge: no words of its own, no quoted post, no link preview (a bare
+            # image/video without a description).
+            if not ((t.text or "").strip() or t.quote_text or t.card):
                 dropped_empty += 1
                 continue
             if t.created_at:
@@ -54,7 +57,7 @@ class Filter(Agent):
                     dropped_old += 1
                     continue
             is_vip = t.handle.lower() in important
-            if not is_vip and any(kw in t.text.lower() for kw in keywords):
+            if not is_vip and any(kw in full_text(t).lower() for kw in keywords):
                 dropped_kw += 1
                 continue
             kept[t.tweet_id] = t

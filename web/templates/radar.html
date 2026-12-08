@@ -34,6 +34,15 @@
                 <span style="color:#8899a6;margin-left:8px;">{{ p.tweet.likes }}&#9829; &middot; {{ p.tweet.retweets }}&#8635;</span>
               </div>
               <div style="font-size:15px;line-height:1.5;">{{ p.tweet.text|tidy|e|replace('\n', '<br>'|safe) }}</div>
+              {% if p.tweet.quote_text %}
+              <div style="margin-top:8px;border:1px solid #e1e8ed;border-radius:10px;padding:8px 10px;font-size:14px;line-height:1.45;color:#536471;">
+                {% if p.tweet.quote_author %}<span style="font-weight:600;">@{{ p.tweet.quote_author }}</span><br>{% endif %}
+                {{ p.tweet.quote_text|tidy|e|truncate(400, True)|replace('\n', '<br>'|safe) }}
+              </div>
+              {% endif %}
+              {% if p.tweet.card %}
+              <div style="margin-top:6px;font-size:13px;color:#536471;">🔗 {{ p.tweet.card|truncate(140, True) }}</div>
+              {% endif %}
             </div>
           </div>
         {% endmacro %}

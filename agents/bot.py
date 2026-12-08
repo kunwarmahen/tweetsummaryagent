@@ -161,8 +161,10 @@ def search(query: str, limit: int = _SEARCH_LIMIT) -> list[RawTweet]:
     q = select(RawTweet)
     if handle:
         q = q.where(func.lower(RawTweet.handle) == handle.lower())
-    for w in words:
-        q = q.where(RawTweet.text.contains(w, autoescape=True))
+    for w in words:   # a word may be in the post itself, the post it quotes, or its link preview
+        q = q.where(RawTweet.text.contains(w, autoescape=True)
+                    | RawTweet.quote_text.contains(w, autoescape=True)
+                    | RawTweet.card.contains(w, autoescape=True))
     if not words and not handle:
         return []
     with get_session() as s:
