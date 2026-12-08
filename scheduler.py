@@ -60,6 +60,16 @@ def _job() -> None:
 def _deliver_job() -> None:
     logger.info("Scheduled delivery firing (from archive)")
     pipeline.deliver_guarded()
+    _daily_checks()
+
+
+def _daily_checks() -> None:
+    """Once-a-day housekeeping after the delivery: flag accounts that went quiet."""
+    try:
+        from agents import health
+        health.check_quiet_accounts()
+    except Exception:
+        logger.exception("Quiet-account check failed")
 
 
 def _collect_job() -> None:

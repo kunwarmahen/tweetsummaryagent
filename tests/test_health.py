@@ -57,3 +57,61 @@ def test_check_collection_sends(monkeypatch):
     monkeypatch.setattr(health, "get_session", lambda: FakeSession())
     assert health.check_collection() == "error"
     assert "boom" in sent[0]
+
+
+# ---- per-account silence ----
+from datetime import datetime, timedelta
+
+import pytest
+from sqlalchemy.pool import StaticPool
+from sqlmodel import Session, SQLModel, create_engine, select
+
+from db.models import ExcludedAccount, FollowedAccount, QuietAlert, RawTweet
+
+NOW = datetime(2026, 12, 8, 12, 0)
+
+
+@pytest.fixture
+def hist_db(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    n = 0
+
+    def add(handle, days_ago, count):
+        nonlocal n
+        with Session(engine) as s:
+            for _ in range(count):
+                n += 1
+                s.add(RawTweet(tweet_id=str(n), handle=handle, created_at=NOW - timedelta(days=days_ago)))
+            s.commit()
+    with Session(engine) as s:
+        for h in ("Kobeissi", "steady", "tiny", "gone_blocked"):
+            s.add(FollowedAccount(handle=h, last_seen=NOW))
+        s.add(FollowedAccount(handle="unfollowed", last_seen=NOW - timedelta(days=30)))
+        s.add(ExcludedAccount(handle="gone_blocked"))
+        s.commit()
+    for h in ("Kobeissi", "unfollowed", "gone_blocked"):
+        add(h, 20, 100)          # ~25/week usually…
+        add(h, 2, 3)             # …3 this week
+    add("steady", 20, 100); add("steady", 2, 25)
+    add("tiny", 20, 8); add("tiny", 2, 0)          # too small to judge
+    monkeypatch.setattr(health, "get_session", lambda: Session(engine))
+    return engine, add
+
+
+def test_quiet_accounts_flags_only_followed_busy_drops(hist_db):
+    quiet = [a["handle"] for a in health.quiet_accounts(NOW) if a["quiet"]]
+    assert quiet == ["Kobeissi"]
+
+
+def test_quiet_alert_once_a_week_then_clears_on_recovery(hist_db, monkeypatch):
+    engine, add = hist_db
+    sent = []
+    monkeypatch.setattr(health, "notify", lambda text: sent.append(text) or True)
+    assert health.check_quiet_accounts(NOW) == ["Kobeissi"]
+    assert "@Kobeissi: 3 saved this week, usually ~25/week" in sent[0]
+    assert health.check_quiet_accounts(NOW + timedelta(days=1)) == []          # no repeat
+    add("Kobeissi", 1, 20)                                                     # back to normal
+    health.check_quiet_accounts(NOW + timedelta(days=1))
+    with Session(engine) as s:
+        assert s.exec(select(QuietAlert)).all() == []

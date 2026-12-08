@@ -175,6 +175,19 @@ class Collector(Agent):
     def _max_for(self, handle: str) -> int:
         return self._limits.get(handle.lower(), self.ctx.app_settings.max_tweets_per_account)
 
+    def _record_following(self, handles: list[str]) -> None:
+        """Remember who you follow (for the quiet-account check and the cleanup report)."""
+        from db.models import FollowedAccount
+
+        now = datetime.utcnow()
+        with get_session() as s:
+            rows = {r.handle.lower(): r for r in s.exec(select(FollowedAccount)).all()}
+            for h in handles:
+                row = rows.get(h.lower()) or FollowedAccount(handle=h, first_seen=now)
+                row.last_seen = now
+                s.add(row)
+            s.commit()
+
     def _advance_cursor(self, value: int) -> None:
         """Persist the round-robin scrape offset for the next collection run."""
         with get_session() as session:
@@ -417,6 +430,8 @@ class Collector(Agent):
             self._check_session(page)
             following = self._enumerate_following(page, my_handle)
             self.log.info("Found %d followed accounts", len(following))
+            if following and not self.max_accounts:
+                self._record_following(following)
             targets = [h for h in following if h.lower() not in excluded]
             self.log.info("Scraping %d after excluding %d blocked", len(targets), len(following) - len(targets))
 

@@ -167,6 +167,25 @@ class JobRun(SQLModel, table=True):
     error: Optional[str] = None
 
 
+class FollowedAccount(SQLModel, table=True):
+    """Accounts seen in your following list, refreshed by every collect (last_seen)."""
+    __tablename__ = "followed_accounts"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    handle: str = Field(index=True, unique=True)
+    first_seen: datetime = Field(default_factory=datetime.utcnow)
+    last_seen: datetime = Field(default_factory=datetime.utcnow)
+
+
+class QuietAlert(SQLModel, table=True):
+    """An account flagged as having gone quiet in the archive (re-alert at most weekly)."""
+    __tablename__ = "quiet_alerts"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    handle: str = Field(index=True, unique=True)
+    alerted_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class PickFeedback(SQLModel, table=True):
     """The reader's 👍/👎 verdict on a tweet (a radar pick, or a skipped one they wish was picked).
 

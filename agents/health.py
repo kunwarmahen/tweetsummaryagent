@@ -23,7 +23,12 @@ from email.mime.text import MIMEText
 from sqlmodel import select
 
 from config import settings
-from db.models import JobRun
+from datetime import datetime, timedelta
+
+from sqlalchemy import case
+from sqlmodel import func
+
+from db.models import ExcludedAccount, FollowedAccount, JobRun, QuietAlert, RawTweet
 from db.session import get_session
 
 logger = logging.getLogger("health")
@@ -143,3 +148,64 @@ def check_collection() -> str | None:
     log("Collection health: %s", text.splitlines()[0])
     notify(text)
     return kind
+
+
+# ---------------------------------------------------------------- per-account silence
+# Collection can "succeed" while one account's posts stop arriving (X hid them from the tab we
+# read: @KobeissiLetter fell from ~100/week to ~10 for months, unnoticed). Compare each followed
+# account's last week with its own usual volume.
+_QUIET_MIN_WEEKLY = 10     # only judge accounts that normally post at least this much
+_QUIET_RATIO = 0.3         # flag below this fraction of the usual weekly volume
+_RECOVER_RATIO = 0.6       # clear the flag once back above this
+_REALERT_DAYS = 7
+
+
+def quiet_accounts(now: datetime | None = None) -> list[dict]:
+    """Followed accounts whose last 7 days fell well below their prior 4-week weekly average."""
+    now = now or datetime.utcnow()
+    week, base_start = now - timedelta(days=7), now - timedelta(days=35)
+    with get_session() as s:
+        followed = {r.handle.lower(): r.handle for r in s.exec(select(FollowedAccount)
+                    .where(FollowedAccount.last_seen >= now - timedelta(days=3))).all()}
+        excluded = {h.lower() for h in s.exec(select(ExcludedAccount.handle)).all()}
+        rows = s.exec(select(func.lower(RawTweet.handle),
+                             func.sum(case((RawTweet.created_at >= week, 1), else_=0)),
+                             func.sum(case((RawTweet.created_at < week, 1), else_=0)))
+                      .where(RawTweet.created_at >= base_start, RawTweet.is_retweet == False)  # noqa: E712
+                      .group_by(func.lower(RawTweet.handle))).all()
+    out = []
+    for h, recent, base in rows:
+        if h not in followed or h in excluded:
+            continue
+        weekly = (base or 0) / 4
+        out.append({"handle": followed[h], "recent": recent or 0, "usual": round(weekly, 1),
+                    "quiet": weekly >= _QUIET_MIN_WEEKLY and (recent or 0) < _QUIET_RATIO * weekly,
+                    "recovered": (recent or 0) >= _RECOVER_RATIO * weekly})
+    return out
+
+
+def check_quiet_accounts(now: datetime | None = None) -> list[str]:
+    """Daily: alert on newly quiet accounts (each at most weekly); clear recovered ones."""
+    now = now or datetime.utcnow()
+    stats = quiet_accounts(now)
+    newly: list[dict] = []
+    with get_session() as s:
+        alerts = {a.handle.lower(): a for a in s.exec(select(QuietAlert)).all()}
+        for a in stats:
+            prior = alerts.get(a["handle"].lower())
+            if a["quiet"]:
+                if prior is None or prior.alerted_at < now - timedelta(days=_REALERT_DAYS):
+                    row = prior or QuietAlert(handle=a["handle"])
+                    row.alerted_at = now
+                    s.add(row)
+                    newly.append(a)
+            elif prior is not None and a["recovered"]:
+                s.delete(prior)
+        s.commit()
+    if newly:
+        lines = [f"@{a['handle']}: {a['recent']} saved this week, usually ~{a['usual']:g}/week"
+                 for a in sorted(newly, key=lambda a: a["usual"], reverse=True)]
+        notify("📉 These accounts went quiet in your archive:\n" + "\n".join(lines) +
+               "\nIf they're still posting on X, collection is missing them — check with /who.")
+        logger.warning("Quiet accounts: %s", ", ".join(a["handle"] for a in newly))
+    return [a["handle"] for a in newly]
