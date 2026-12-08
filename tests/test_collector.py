@@ -130,3 +130,50 @@ def test_with_replies_keeps_threads_drops_conversations(make_ctx, monkeypatch):
     by_id = {t.tweet_id: t for t in items}
     assert set(by_id) == {"1", "2"}
     assert by_id["2"].is_self_reply and not by_id["1"].is_self_reply
+
+
+def _posts_row(tid, when, social=None):
+    return _raw(url=f"https://x.com/alice/status/{tid}", datetime=when, text=f"t{tid}",
+                social=social, chained=False, chainRoot=None)
+
+
+def _scrolls(c, monkeypatch):
+    n = []
+    monkeypatch.setattr(c, "_scroll", lambda page, rounds: n.append(1))
+    return n
+
+
+def test_known_pinned_tweet_does_not_stop_the_scroll(make_ctx, monkeypatch):
+    from datetime import datetime, timezone
+    c = Collector(make_ctx(max_tweets_per_account=50), skip_known=True)
+    c._known = {"1"}
+    scrolls = _scrolls(c, monkeypatch)
+    rows = [_posts_row(1, "2026-01-10T00:00:00.000Z", social="Pinned"),   # old, archived, pinned
+            _posts_row(2, "2099-01-01T00:00:00.000Z")]
+    items = c._scrape_account(_FakePage(rows), "alice", datetime(2098, 1, 1, tzinfo=timezone.utc))
+    assert [t.tweet_id for t in items] == ["2"]
+    assert len(scrolls) == 15                      # kept scrolling (pinned isn't a boundary)
+
+
+def test_known_ordinary_tweet_stops_the_scroll(make_ctx, monkeypatch):
+    from datetime import datetime, timezone
+    c = Collector(make_ctx(max_tweets_per_account=50), skip_known=True)
+    c._known = {"1"}
+    scrolls = _scrolls(c, monkeypatch)
+    rows = [_posts_row(2, "2099-01-02T00:00:00.000Z"), _posts_row(1, "2099-01-01T00:00:00.000Z")]
+    c._scrape_account(_FakePage(rows), "alice", datetime(2098, 1, 1, tzinfo=timezone.utc))
+    assert scrolls == []
+
+
+def test_scroll_stops_past_the_window_but_not_for_reposts(make_ctx, monkeypatch):
+    from datetime import datetime, timezone
+    cutoff = datetime(2098, 1, 1, tzinfo=timezone.utc)
+    c = Collector(make_ctx(max_tweets_per_account=50), skip_known=False)
+    scrolls = _scrolls(c, monkeypatch)
+    rows = [_posts_row(3, "2099-01-01T00:00:00.000Z"),
+            _posts_row(2, "2001-01-01T00:00:00.000Z", social="Alice reposted")]
+    c._scrape_account(_FakePage(rows), "alice", cutoff)
+    assert len(scrolls) == 15                      # an old repost proves nothing
+    scrolls.clear()
+    c._scrape_account(_FakePage(rows + [_posts_row(1, "2001-01-01T00:00:00.000Z")]), "alice", cutoff)
+    assert scrolls == []                           # an old ordinary post ends the window

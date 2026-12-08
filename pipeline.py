@@ -95,7 +95,7 @@ def replay_guarded(source_run_id: int, overrides: dict | None = None,
         _run_lock.release()
 
 
-def collect_guarded(trigger: str = "schedule") -> int:
+def collect_guarded(trigger: str = "schedule", deep: bool = False) -> int:
     """Scrape new tweets into the archive (Phase 1).
 
     Waits a bounded time for a colliding process/deliver to finish (rather than dropping the
@@ -105,7 +105,7 @@ def collect_guarded(trigger: str = "schedule") -> int:
     if not _acquire_run_lock("Collection", _COLLECT_LOCK_WAIT_SECONDS):
         return 0
     try:
-        return collect(trigger=trigger)
+        return collect(trigger=trigger, deep=deep)
     except Exception:
         logger.exception("Collection failed")
         return 0
@@ -474,12 +474,16 @@ def _delivery_window_hours(floor_hours: int, min_hours: int | None = None) -> in
     return eff
 
 
-def collect(trigger: str = "schedule") -> int:
+def collect(trigger: str = "schedule", deep: bool = False) -> int:
     """Phase 1: scrape new tweets into the raw archive. No filter/summary/digest/delivery.
 
     The Collector skips tweets already archived (early-stop), so frequent collection stays cheap
     and avoids re-hammering X. Returns the number of newly-archived tweets. Records a
     CollectionRun row (even on error or zero-new) so the schedule's cadence is auditable.
+
+    `deep=True` turns off the early stop at already-archived tweets and scans each account's whole
+    time window instead — a one-off catch-up for tweets that sit *below* archived ones (e.g. after
+    a scraping gap). Archiving is still deduped, so nothing is stored twice.
     """
     app_settings = _load_app_settings()
     ctx = AgentContext(config=settings, app_settings=app_settings, logger=logger)
@@ -487,7 +491,7 @@ def collect(trigger: str = "schedule") -> int:
     logger.info("=== Collection started at %s ===", datetime.now(timezone.utc).isoformat())
     job_id = _start_job_run("collect", trigger)
     try:
-        Collector(ctx).run(state)
+        Collector(ctx, skip_known=not deep).run(state)
         added = _archive_raw(None, state)
         _refresh_daily_stats()
     except Exception as e:

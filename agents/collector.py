@@ -19,7 +19,7 @@ from agents import selectors
 from agents.base import Agent
 from agents.browser import browser_session, session_exists
 from auth.login import load_handle
-from db.models import AccountSetting, ExcludedAccount, RawTweet, ThreadMode
+from db.models import AccountSetting, ExcludedAccount, RawTweet
 from db.session import get_session, get_settings
 from state import DigestRun, TweetItem
 
@@ -208,6 +208,7 @@ class Collector(Agent):
         items: dict[str, TweetItem] = {}
         max_per = self._max_for(handle)
         reached_known = False
+        reached_old = False
         for _ in range(15):  # scroll the profile timeline
             for raw in page.evaluate(_EXTRACT_JS):
                 item = self._to_item(raw, fallback_handle=handle)
@@ -215,23 +216,26 @@ class Collector(Agent):
                     continue
                 if raw.get("chained") and not raw.get("chainRoot") and not raw.get("replyTo"):
                     continue   # chain start unmounted: classified on an earlier pass, if ever
-                if with_replies:
-                    # with_replies interleaves others' tweets and conversational replies;
-                    # keep only this author's originals + self-reply thread parts.
-                    if item.handle.lower() != handle.lower():
-                        continue
-                    if item.reply_to and not item.is_self_reply:
-                        continue
+                if with_replies and item.handle.lower() != handle.lower():
+                    continue   # with_replies interleaves other people's tweets
+                if item.reply_to and not item.is_self_reply:
+                    continue   # a reply inside someone else's conversation
+                # A pinned tweet sits on top regardless of age, so it says nothing about where
+                # already-archived territory begins — it must not trigger the early stop.
+                pinned = "pinned" in (raw.get("social") or "").lower()
                 # Already archived → everything below is older and also archived, so we can
                 # stop scrolling once this page is processed (timeline is newest-first).
                 if self.skip_known and item.tweet_id in self._known:
-                    reached_known = True
+                    reached_known = reached_known or not pinned
                     continue
                 created = datetime.fromisoformat(item.created_at.replace("Z", "+00:00"))
                 if created < cutoff:
+                    # Past the window: nothing further down is in range either. Pinned tweets and
+                    # reposts carry out-of-order dates, so only an ordinary post proves it.
+                    reached_old = reached_old or not (pinned or item.is_retweet)
                     continue
                 items[item.tweet_id] = item
-            if len(items) >= max_per or reached_known:
+            if len(items) >= max_per or reached_known or reached_old:
                 break
             self._scroll(page, rounds=1)
         return list(items.values())[:max_per]
@@ -283,12 +287,12 @@ class Collector(Agent):
             self._known = self._known_ids()
             self.log.info("Skipping %d already-archived tweets (early-stop on known)", len(self._known))
         include_rt = self.ctx.app_settings.include_retweets
-        # Reply-based thread detection needs the "with replies" timeline (the Posts tab
-        # hides thread continuations). Other modes use the cleaner Posts tab.
-        with_replies = (
-            getattr(self.ctx.app_settings, "stitch_threads", False)
-            and getattr(self.ctx.app_settings, "thread_mode", ThreadMode.reply) == ThreadMode.reply
-        )
+        # Always the Posts tab. The "with replies" tab was used for thread detection back when the
+        # Posts tab hid thread continuations, but by late 2026 X's Replies tab omits most
+        # standalone posts (e.g. ~90% of @KobeissiLetter's), while the Posts tab shows every
+        # original plus each thread's first continuation, marked with the same connector lines
+        # _EXTRACT_JS reads. One page load per account either way.
+        with_replies = False
 
         with sync_playwright() as p, browser_session(p, headless=True) as (browser, context):
             page = context.new_page()
@@ -313,8 +317,6 @@ class Collector(Agent):
                     targets = targets[start:] + targets[:start]
                     self.log.info("Rotating scrape order by %d (round-robin cursor)", start)
 
-            if with_replies:
-                self.log.info("Reply-mode thread detection: scraping 'with replies' timelines")
             empty_streak = 0
             cooldowns = 0
             processed = 0

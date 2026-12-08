@@ -104,10 +104,10 @@ def run_now(background_tasks: BackgroundTasks):
 
 
 @router.post("/collect-now")
-def collect_now(background_tasks: BackgroundTasks):
-    """Phase 1: scrape new tweets into the archive."""
+def collect_now(background_tasks: BackgroundTasks, deep: str = Form("")):
+    """Phase 1: scrape new tweets into the archive. deep=1 → catch-up scan without early stop."""
     if not is_running():
-        background_tasks.add_task(pipeline.collect_guarded, trigger="manual")
+        background_tasks.add_task(pipeline.collect_guarded, trigger="manual", deep=bool(deep))
     return RedirectResponse("/", status_code=303)
 
 

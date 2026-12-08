@@ -131,14 +131,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_ingest(_args: argparse.Namespace) -> int:
+def cmd_ingest(args: argparse.Namespace) -> int:
     """Phase 1: scrape new tweets into the archive (no summary/digest/delivery)."""
     import logging
 
     import pipeline
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    added = pipeline.collect(trigger="manual")
+    added = pipeline.collect(trigger="manual", deep=getattr(args, "deep", False))
     print(f"Done. {added} newly-archived tweets.")
     return 0
 
@@ -314,8 +314,11 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--max-accounts", type=int, default=None, help="Limit accounts scraped (testing)")
     run_p.set_defaults(func=cmd_run)
 
-    sub.add_parser("ingest", help="Phase 1: scrape new tweets into the archive (no digest)"
-                   ).set_defaults(func=cmd_ingest)
+    ingest_p = sub.add_parser("ingest", help="Phase 1: scrape new tweets into the archive (no digest)")
+    ingest_p.add_argument("--deep", action="store_true",
+                          help="scan each account's whole time window instead of stopping at "
+                               "already-archived tweets (one-off catch-up after a scraping gap)")
+    ingest_p.set_defaults(func=cmd_ingest)
     sub.add_parser("process", help="Phase 2: refresh the live draft digest (render, no send)"
                    ).set_defaults(func=cmd_process)
     sub.add_parser("deliver", help="Phase 3: finalize + send the day's digest from the archive"
