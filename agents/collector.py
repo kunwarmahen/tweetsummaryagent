@@ -145,6 +145,9 @@ class Collector(Agent):
     _MAX_COOLDOWNS = 2
     # Base cooldown (scaled by attempt number) when throttling is suspected.
     _COOLDOWN_MS = 60_000
+    # Post pages opened per run to recover what the Posts tab hides: thread parts past the 2nd,
+    # and the full text of long posts the timeline cuts off. Bounded to stay gentle on X.
+    _EXPAND_MAX = 8
 
     def __init__(self, ctx, max_accounts: int | None = None, skip_known: bool = True):
         super().__init__(ctx)
@@ -263,6 +266,91 @@ class Collector(Agent):
                 break
             self._scroll(page, rounds=1)
         return list(items.values())[:max_per]
+
+    # ---- expansion: open a post's own page for what the timeline hid -----------------------
+    @staticmethod
+    def _expansion_candidates(tweets: list[TweetItem], important: set[str]) -> list[TweetItem]:
+        """Thread roots (a chain with at least one continuation here) and cut-off long posts,
+        most valuable first: important accounts, then engagement."""
+        def key(t):
+            return (int(t.tweet_id) if t.tweet_id.isdigit() else 0)
+
+        by_author: dict[str, list[TweetItem]] = {}
+        for t in tweets:
+            if not t.is_retweet:
+                by_author.setdefault(t.handle.lower(), []).append(t)
+        picked: dict[str, TweetItem] = {}
+        for group in by_author.values():
+            group.sort(key=key)
+            root = None
+            for t in group:
+                if not t.is_self_reply:
+                    root = t
+                    if t.truncated:
+                        picked[t.tweet_id] = t
+                elif root is not None:
+                    picked[root.tweet_id] = root      # has a continuation: may have more parts
+        return sorted(picked.values(),
+                      key=lambda t: (t.handle.lower() in important, t.likes + t.retweets),
+                      reverse=True)
+
+    def _expand(self, page, state: DigestRun) -> None:
+        """Open up to _EXPAND_MAX post pages: replace cut-off text with the full post and add the
+        thread parts the Posts tab didn't show (it previews only the first two)."""
+        from agents.priority import load_important
+
+        candidates = self._expansion_candidates(state.raw_tweets, set(load_important()))
+        if not candidates:
+            return
+        by_id = {t.tweet_id: t for t in state.raw_tweets}
+        opened = added = filled = 0
+        for root in candidates[:self._EXPAND_MAX]:
+            if not root.url:
+                continue
+            try:
+                page.goto(root.url, wait_until="domcontentloaded", timeout=30_000)
+                page.wait_for_selector(selectors.TWEET, timeout=15_000)
+                page.wait_for_timeout(1500)
+                rows = page.evaluate(_EXTRACT_JS)
+            except Exception as e:
+                self.log.warning("Could not open %s: %s", root.url, e)
+                continue
+            opened += 1
+            a, f = self._apply_expansion(root, rows, by_id, state)
+            added, filled = added + a, filled + f
+            page.wait_for_timeout(random.randint(2500, 5000))
+        self.log.info("Expanded %d post pages: +%d hidden thread parts, %d full texts",
+                      opened, added, filled)
+
+    def _apply_expansion(self, root: TweetItem, rows: list[dict], by_id: dict, state: DigestRun):
+        """Merge a post page's rows into the batch. Returns (parts added, texts filled)."""
+        items = [self._to_item(r, fallback_handle=root.handle) for r in rows]
+        idx = next((i for i, t in enumerate(items) if t and t.tweet_id == root.tweet_id), None)
+        if idx is None:
+            return 0, 0
+        added = filled = 0
+        focal = items[idx]
+        if len(focal.text or "") > len(root.text or ""):
+            root.text, root.truncated = focal.text, focal.truncated
+            filled += 1
+        # On a post page the author's own continuation sits directly under the (large) focal post;
+        # the first part has no top connector there, so authorship is the signal. Replies from
+        # other people and ads (no url -> None) come after it and end the run.
+        for t, r in zip(items[idx + 1:], rows[idx + 1:]):
+            if t is None or t.handle.lower() != root.handle.lower():
+                break
+            if r.get("chained") and (r.get("chainRoot") or root.handle).lower() != root.handle.lower():
+                break
+            t.reply_to, t.is_self_reply = root.handle, True
+            known = by_id.get(t.tweet_id)
+            if known is None:
+                state.raw_tweets.append(t)
+                by_id[t.tweet_id] = t
+                added += 1
+            elif len(t.text or "") > len(known.text or ""):
+                known.text, known.truncated = t.text, t.truncated
+                filled += 1
+        return added, filled
 
     def _to_item(self, raw: dict, fallback_handle: str) -> TweetItem | None:
         url = raw.get("url") or ""
@@ -390,6 +478,9 @@ class Collector(Agent):
                 if i < len(targets) - 1:
                     base = random.randint(2500, 5000)
                     page.wait_for_timeout(base + empty_streak * 1500)
+
+            if not test_mode:
+                self._expand(page, state)
 
         # Advance the round-robin cursor past the accounts we reached, so the next run picks up
         # the tail. Skip in test mode (a capped run shouldn't move the production cursor).

@@ -5,6 +5,7 @@ from sqlmodel import Session, SQLModel, create_engine
 import agents.collector as collector_mod
 from agents.collector import Collector
 from db.models import AppSettings
+from state import DigestRun, TweetItem
 
 
 def _raw(**over):
@@ -193,3 +194,32 @@ def test_extract_js_is_valid_javascript(tmp_path):
     f.write_text(f"const a = {_EXTRACT_JS};\nconst b = {_FOLLOWING_JS};\n")
     r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+# ---- post-page expansion (hidden thread parts, full text of cut-off posts) ----
+
+def test_expansion_candidates_threads_and_truncated_vip_first():
+    from agents.collector import Collector
+    tw = [TweetItem("10", "a", "root"), TweetItem("11", "a", "p2", is_self_reply=True),
+          TweetItem("20", "b", "long…", truncated=True, likes=5),
+          TweetItem("30", "vip", "long…", truncated=True),
+          TweetItem("40", "c", "plain", likes=999)]
+    got = [t.tweet_id for t in Collector._expansion_candidates(tw, {"vip"})]
+    assert got == ["30", "20", "10"]
+
+
+def test_apply_expansion_fills_text_and_adds_parts(make_ctx):
+    c = Collector(make_ctx())
+    root = TweetItem("10", "alice", "short…", url="https://x.com/alice/status/10", truncated=True)
+    st = DigestRun(); st.raw_tweets = [root, TweetItem("11", "alice", "t11")]
+    rows = [_row(9, "bob"),                                   # an ancestor above the focal post
+            dict(_row(10, "alice"), text="the full long text"),
+            dict(_row(11, "alice"), chained=False),           # no top connector under the focal
+            _row(12, "alice", chained=True, root="alice"),    # hidden 3rd part
+            _row(13, "carol"),                                # replies start
+            _row(14, "alice")]                                # author's later reply: not thread
+    added, filled = c._apply_expansion(root, rows, {t.tweet_id: t for t in st.raw_tweets}, st)
+    assert (added, filled) == (1, 1)
+    assert root.text == "the full long text" and not root.truncated
+    new = st.raw_tweets[-1]
+    assert new.tweet_id == "12" and new.is_self_reply and new.reply_to == "alice"
