@@ -1,6 +1,7 @@
 """HTTP routes for the config UI."""
 from __future__ import annotations
 
+from timeutil import utcnow
 from datetime import datetime, timezone as _dt_timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -527,7 +528,7 @@ def save_settings(
         cfg.thread_gap_minutes = max(1, thread_gap_minutes)
         cfg.instant_alerts = instant_alerts is not None
         cfg.instant_alert_threshold = max(0.0, min(10.0, instant_alert_threshold))
-        cfg.updated_at = datetime.utcnow()
+        cfg.updated_at = utcnow()
         s.add(cfg)
         s.commit()
     import scheduler

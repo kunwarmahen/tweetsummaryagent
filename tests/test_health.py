@@ -60,7 +60,7 @@ def test_check_collection_sends(monkeypatch):
 
 
 # ---- per-account silence ----
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy.pool import StaticPool
@@ -68,7 +68,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 
 from db.models import ExcludedAccount, FollowedAccount, QuietAlert, RawTweet
 
-NOW = datetime(2026, 12, 8, 12, 0)
+NOW = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture

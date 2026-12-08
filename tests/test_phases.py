@@ -1,4 +1,5 @@
 """Tests for the decoupled Collect / Process(draft) / Deliver phases and collector early-stop."""
+from timeutil import utcnow
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -29,7 +30,7 @@ def _archive(engine, tweet_id, handle, created_at, text="hi"):
 
 # ---------------------------------------------------------------- archive window
 def test_load_archive_window_respects_time_and_emits_aware_iso(mem_db):
-    now = datetime.utcnow()
+    now = utcnow()
     _archive(mem_db, "fresh", "alice", now - timedelta(hours=2))
     _archive(mem_db, "stale", "bob", now - timedelta(hours=50))
 
@@ -41,7 +42,7 @@ def test_load_archive_window_respects_time_and_emits_aware_iso(mem_db):
 
 
 def test_load_archive_window_maps_fields(mem_db):
-    _archive(mem_db, "1", "alice", datetime.utcnow(), text="hello world")
+    _archive(mem_db, "1", "alice", utcnow(), text="hello world")
     (item,) = pipeline._load_archive_window(24)
     assert item.handle == "alice" and item.text == "hello world"
 
@@ -82,25 +83,25 @@ def _finished_delivery(engine, finished_at, emailed=True):
 
 def test_delivery_window_floor_when_recent_delivery(mem_db):
     """A recent delivery keeps the configured floor (24h)."""
-    _finished_delivery(mem_db, datetime.utcnow() - timedelta(hours=6))
+    _finished_delivery(mem_db, utcnow() - timedelta(hours=6))
     assert pipeline._delivery_window_hours(24) == 24
 
 
 def test_delivery_window_spans_gap_since_last_delivery(mem_db):
     """A delivery 40h ago widens the window past the floor so nothing in between is dropped."""
-    _finished_delivery(mem_db, datetime.utcnow() - timedelta(hours=40))
+    _finished_delivery(mem_db, utcnow() - timedelta(hours=40))
     assert pipeline._delivery_window_hours(24) >= 41        # gap + margin, beats the 24h floor
 
 
 def test_delivery_window_ignores_undelivered_runs(mem_db):
     """Draft/non-emailed runs don't count as deliveries; with none, fall back to the floor."""
-    _finished_delivery(mem_db, datetime.utcnow() - timedelta(hours=40), emailed=False)
+    _finished_delivery(mem_db, utcnow() - timedelta(hours=40), emailed=False)
     assert pipeline._delivery_window_hours(24) == 24
 
 
 def test_delivery_window_min_hours_forces_catch_up(mem_db):
     """A one-off catch-up can force a wider reach than both floor and gap."""
-    _finished_delivery(mem_db, datetime.utcnow() - timedelta(hours=2))
+    _finished_delivery(mem_db, utcnow() - timedelta(hours=2))
     assert pipeline._delivery_window_hours(24, min_hours=72) == 72
 
 

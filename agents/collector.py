@@ -8,6 +8,7 @@ inside an asyncio event loop (the scheduler/Run-now path runs it off-thread).
 """
 from __future__ import annotations
 
+from timeutil import utcnow
 import random
 import re
 from datetime import datetime, timedelta, timezone
@@ -179,7 +180,7 @@ class Collector(Agent):
         """Remember who you follow (for the quiet-account check and the cleanup report)."""
         from db.models import FollowedAccount
 
-        now = datetime.utcnow()
+        now = utcnow()
         with get_session() as s:
             rows = {r.handle.lower(): r for r in s.exec(select(FollowedAccount)).all()}
             for h in handles:

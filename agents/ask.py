@@ -6,6 +6,7 @@ question are handed to the local model, which must answer only from them and cit
 """
 from __future__ import annotations
 
+from timeutil import utcnow
 import logging
 import re
 from array import array
@@ -90,7 +91,7 @@ def _vectors(rows: list[RawTweet], now: datetime) -> dict[str, list[float]]:
 
 
 def retrieve(question: str, days: int, now: datetime | None = None, k: int = TOP_K) -> list[RawTweet]:
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     rows = _candidates(days, now)
     if not rows:
         return []

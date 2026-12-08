@@ -6,6 +6,7 @@ with one-tap buttons to exclude an account from scraping or make it a VIP.
 """
 from __future__ import annotations
 
+from timeutil import utcnow
 import html
 from datetime import datetime, timedelta
 
@@ -22,7 +23,7 @@ _LIST_MAX = 6
 
 
 def build(days: int = 30, now: datetime | None = None) -> dict:
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     since = now - timedelta(days=days)
     with get_session() as s:
         followed = {r.handle.lower(): r.handle for r in s.exec(select(FollowedAccount)

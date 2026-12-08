@@ -13,6 +13,7 @@ With no votes the profile is empty and radar behaves exactly as before (the cold
 """
 from __future__ import annotations
 
+from timeutil import utcnow
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -75,7 +76,7 @@ def record(tweet_id: str, verdict: int, source: str = "web") -> PickFeedback | N
     tweet_id = str(tweet_id or "").strip()
     if not tweet_id or verdict not in (-1, 0, 1):
         return None
-    now = datetime.utcnow()
+    now = utcnow()
     with get_session() as s:
         row = s.exec(select(PickFeedback).where(PickFeedback.tweet_id == tweet_id)).first()
         if verdict == 0:
@@ -108,7 +109,7 @@ def verdicts(tweet_ids: list[str]) -> dict[str, int]:
 def load_profile(days: int = WINDOW_DAYS) -> FeedbackProfile:
     """Build the scoring profile from recent votes. Fails open to an empty profile."""
     try:
-        since = datetime.utcnow() - timedelta(days=days)
+        since = utcnow() - timedelta(days=days)
         with get_session() as s:
             rows = s.exec(select(PickFeedback).where(PickFeedback.updated_at >= since)
                           .order_by(PickFeedback.updated_at.desc())).all()
@@ -132,7 +133,7 @@ def load_profile(days: int = WINDOW_DAYS) -> FeedbackProfile:
 def stats(days: int = WINDOW_DAYS) -> dict:
     """Summary for the dashboard: vote counts and the accounts most nudged up/down."""
     prof = load_profile(days)
-    since = datetime.utcnow() - timedelta(days=days)
+    since = utcnow() - timedelta(days=days)
     with get_session() as s:
         rows = s.exec(select(PickFeedback).where(PickFeedback.updated_at >= since)).all()
     ranked = sorted(prof.account_bias.items(), key=lambda kv: kv[1], reverse=True)

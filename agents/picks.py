@@ -7,6 +7,7 @@ earlier pick's why-line so you can tell at a glance it's an update, not news.
 """
 from __future__ import annotations
 
+from timeutil import utcnow
 import json
 import logging
 from datetime import datetime, timedelta
@@ -52,7 +53,7 @@ def record_delivered(run_id: int, state, delivered_at: datetime | None = None) -
         return 0
     texts = [full_text(t, 1000) for _, t in rows]
     vecs = embed_texts(texts)
-    when = delivered_at or datetime.utcnow()
+    when = delivered_at or utcnow()
     with get_session() as s:
         for (th, t), text, v in zip(rows, texts, vecs):
             s.add(PickHistory(run_id=run_id, tweet_id=t.tweet_id, handle=t.handle, why=th.summary or "",
@@ -86,7 +87,7 @@ def follow_ups(tweets: list, now: datetime | None = None, days: int = FOLLOW_DAY
     """{tweet_id: "earlier why-line · Mon"} for tweets that continue a recently delivered pick."""
     if not tweets:
         return {}
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     try:
         with get_session() as s:
             prior = s.exec(select(PickHistory).where(PickHistory.delivered_at >= now - timedelta(days=days),

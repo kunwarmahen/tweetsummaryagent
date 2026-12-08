@@ -15,6 +15,7 @@ Commands:
 """
 from __future__ import annotations
 
+from timeutil import utcnow
 import html
 import logging
 import threading
@@ -192,7 +193,7 @@ def _norm(s: str) -> str:
 
 def _known_accounts() -> list[tuple[str, str, int]]:
     """(handle, display name, tweets saved in the last 30 days) for every archived account."""
-    since = datetime.utcnow() - timedelta(days=30)
+    since = utcnow() - timedelta(days=30)
     recent = func.sum(case((RawTweet.created_at >= since, 1), else_=0))
     with get_session() as s:
         rows = s.exec(select(RawTweet.handle, func.max(RawTweet.author_name), recent)
@@ -292,7 +293,7 @@ def who(handle: str, days: int = 30) -> dict | None:
     handle = handle.lstrip("@").strip()
     if not handle:
         return None
-    since = datetime.utcnow() - timedelta(days=days)
+    since = utcnow() - timedelta(days=days)
     with get_session() as s:
         recent = s.exec(select(RawTweet).where(func.lower(RawTweet.handle) == handle.lower())
                         .order_by(RawTweet.created_at.desc()).limit(_WHO_RECENT)).all()

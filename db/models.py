@@ -1,4 +1,5 @@
 """SQLModel tables — the runtime source of truth, edited via the web UI."""
+from timeutil import utcnow
 from datetime import datetime
 from enum import Enum
 from typing import Optional
@@ -87,7 +88,7 @@ class AppSettings(SQLModel, table=True):
     instant_alerts: bool = True
     instant_alert_threshold: float = 9.0
 
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
 
 
 class ExcludedAccount(SQLModel, table=True):
@@ -97,7 +98,7 @@ class ExcludedAccount(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     handle: str = Field(index=True, unique=True)   # without leading '@'
     note: Optional[str] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class AccountSetting(SQLModel, table=True):
@@ -110,7 +111,7 @@ class AccountSetting(SQLModel, table=True):
     max_tweets: int = 50
     important: bool = False           # VIP — highlighted + guaranteed in the digest
     color: Optional[str] = None       # hex highlight color (auto-assigned when marked important)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class Topic(SQLModel, table=True):
@@ -119,7 +120,7 @@ class Topic(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = Field(index=True, unique=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utcnow)
 
 
 class DigestRun(SQLModel, table=True):
@@ -127,7 +128,7 @@ class DigestRun(SQLModel, table=True):
     __tablename__ = "digest_runs"
 
     id: Optional[int] = Field(default=None, primary_key=True)
-    started_at: datetime = Field(default_factory=datetime.utcnow)
+    started_at: datetime = Field(default_factory=utcnow)
     finished_at: Optional[datetime] = None
     status: RunStatus = RunStatus.pending
     tweet_count: int = 0
@@ -162,7 +163,7 @@ class JobRun(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     job: str = Field(index=True)         # 'collect' | 'process'
-    started_at: datetime = Field(default_factory=datetime.utcnow)
+    started_at: datetime = Field(default_factory=utcnow)
     finished_at: Optional[datetime] = None
     status: str = "running"              # 'running' -> 'ok' | 'skipped' | 'error'
     trigger: str = "schedule"            # 'schedule' | 'manual'
@@ -178,8 +179,8 @@ class FollowedAccount(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     handle: str = Field(index=True, unique=True)
-    first_seen: datetime = Field(default_factory=datetime.utcnow)
-    last_seen: datetime = Field(default_factory=datetime.utcnow)
+    first_seen: datetime = Field(default_factory=utcnow)
+    last_seen: datetime = Field(default_factory=utcnow)
 
 
 class QuietAlert(SQLModel, table=True):
@@ -188,7 +189,7 @@ class QuietAlert(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     handle: str = Field(index=True, unique=True)
-    alerted_at: datetime = Field(default_factory=datetime.utcnow)
+    alerted_at: datetime = Field(default_factory=utcnow)
 
 
 class PickHistory(SQLModel, table=True):
@@ -208,7 +209,7 @@ class PickHistory(SQLModel, table=True):
     url: Optional[str] = None
     score: float = 0.0
     boost: float = 0.0
-    delivered_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    delivered_at: datetime = Field(default_factory=utcnow, index=True)
     embedding: Optional[str] = None      # JSON unit vector (nomic-embed-text)
 
 
@@ -220,7 +221,7 @@ class InstantAlert(SQLModel, table=True):
     tweet_id: str = Field(index=True, unique=True)
     handle: str = ""
     score: float = 0.0
-    sent_at: datetime = Field(default_factory=datetime.utcnow)
+    sent_at: datetime = Field(default_factory=utcnow)
 
 
 class TweetEmbedding(SQLModel, table=True):
@@ -231,7 +232,7 @@ class TweetEmbedding(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     tweet_id: str = Field(index=True, unique=True)
     vec: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
-    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
 
 
 class PickFeedback(SQLModel, table=True):
@@ -249,8 +250,8 @@ class PickFeedback(SQLModel, table=True):
     text: str = ""
     verdict: int = 0                      # +1 = 👍 more like this, -1 = 👎 less like this
     source: str = "web"                   # 'telegram' | 'web'
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow, index=True)
 
 
 class RawTweet(SQLModel, table=True):
@@ -279,7 +280,7 @@ class RawTweet(SQLModel, table=True):
     card: Optional[str] = None           # link-preview card text
     truncated: bool = False
     run_id: Optional[int] = Field(default=None, foreign_key="digest_runs.id")
-    scraped_at: datetime = Field(default_factory=datetime.utcnow)
+    scraped_at: datetime = Field(default_factory=utcnow)
 
 
 class DailyStat(SQLModel, table=True):
@@ -348,7 +349,7 @@ class MetaDigest(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     period_start: str = ""                 # 'YYYY-MM-DD'
     period_end: str = ""                   # 'YYYY-MM-DD'
-    generated_at: datetime = Field(default_factory=datetime.utcnow)
+    generated_at: datetime = Field(default_factory=utcnow)
     narrative: str = ""                    # markdown
     model: Optional[str] = None
 
@@ -367,5 +368,5 @@ class Tweet(SQLModel, table=True):
     likes: int = 0
     retweets: int = 0
     is_retweet: bool = False
-    scraped_at: datetime = Field(default_factory=datetime.utcnow)
+    scraped_at: datetime = Field(default_factory=utcnow)
     run_id: Optional[int] = Field(default=None, foreign_key="digest_runs.id")

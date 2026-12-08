@@ -8,6 +8,7 @@ NOTE: the Collector uses Playwright's sync API, so callers inside an asyncio eve
 """
 from __future__ import annotations
 
+from timeutil import utcnow
 import logging
 import math
 import threading
@@ -217,7 +218,7 @@ def _finish_run_row(run_id: int, state: DigestRun, status: RunStatus, error: str
     with get_session() as session:
         row = session.get(DigestRunRow, run_id)
         row.status = status
-        row.finished_at = datetime.utcnow()
+        row.finished_at = utcnow()
         row.tweet_count = len(state.filtered_tweets)
         row.theme_count = len(state.themes)
         row.digest_path = state.digest_path
@@ -235,9 +236,10 @@ def _parse_created(ts: str | None) -> datetime | None:
     if not ts:
         return None
     try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
     except ValueError:
         return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)   # X timestamps are UTC
 
 
 def _archive_raw(run_id: int | None, state: DigestRun) -> int:
@@ -426,7 +428,7 @@ def _load_archive_window(hours: int) -> list[TweetItem]:
     """
     from sqlmodel import select
 
-    cutoff = datetime.utcnow() - timedelta(hours=hours)
+    cutoff = utcnow() - timedelta(hours=hours)
     with get_session() as session:
         rows = session.exec(
             select(RawTweet).where(RawTweet.created_at >= cutoff)
@@ -471,7 +473,7 @@ def _delivery_window_hours(floor_hours: int, min_hours: int | None = None) -> in
     eff = floor_hours
     last = _last_delivery_at()
     if last is not None:
-        gap = math.ceil((datetime.utcnow() - last).total_seconds() / 3600) + 1
+        gap = math.ceil((utcnow() - last).total_seconds() / 3600) + 1
         eff = max(eff, gap)
     if min_hours:
         eff = max(eff, min_hours)
@@ -523,7 +525,7 @@ def _finish_job_run(job_run_id: int, primary: int, secondary: int,
         row = session.get(JobRun, job_run_id)
         if row is None:
             return
-        row.finished_at = datetime.utcnow()
+        row.finished_at = utcnow()
         row.primary_count = primary
         row.secondary_count = secondary
         row.status = status
@@ -561,8 +563,7 @@ def backfill_job_runs() -> int:
         for f in sorted(digests_dir.glob("digest_*.html")):
             if f.resolve() in linked:
                 continue
-            mtime = datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).replace(
-                tzinfo=None, microsecond=0)
+            mtime = datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).replace(microsecond=0)
             snapshots.append((mtime, f))
 
         attached, added, used = 0, 0, set()
@@ -851,7 +852,7 @@ def _mark_running(run_id: int, reset_start: bool = False) -> None:
             # Delivery reuses a draft row born after the *previous* send; restamp so the finalized
             # run is dated by its delivery, not by when the draft first opened (the evening before).
             if reset_start:
-                row.started_at = datetime.utcnow()
+                row.started_at = utcnow()
             session.add(row)
             session.commit()
 

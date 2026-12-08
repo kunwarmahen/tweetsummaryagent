@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy.pool import StaticPool
@@ -10,7 +10,7 @@ from db.models import (AccountSetting, ExcludedAccount, FollowedAccount, PickFee
                        PickHistory, RawTweet)
 from state import DigestRun, ThemeCluster, TweetItem
 
-NOW = datetime(2026, 12, 8, 12)
+NOW = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
 
 
 @pytest.fixture

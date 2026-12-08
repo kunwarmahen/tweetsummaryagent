@@ -1,4 +1,5 @@
-from datetime import datetime
+from timeutil import utcnow
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy.pool import StaticPool
@@ -17,11 +18,11 @@ def mem_db(monkeypatch):
     with Session(engine) as s:
         s.add(AppSettings(id=1, timezone="UTC"))
         s.add(RawTweet(tweet_id="1", handle="SemiAnalysis_", text="BIS export rule on GPUs",
-                       created_at=datetime(2026, 12, 1)))
+                       created_at=datetime(2026, 12, 1, tzinfo=timezone.utc)))
         s.add(RawTweet(tweet_id="2", handle="rohanpaul_ai", text="New GPU benchmark 100% faster",
-                       created_at=datetime(2026, 12, 3)))
+                       created_at=datetime(2026, 12, 3, tzinfo=timezone.utc)))
         s.add(RawTweet(tweet_id="3", handle="rohanpaul_ai", text="Looped transformers ship",
-                       created_at=datetime(2026, 12, 2)))
+                       created_at=datetime(2026, 12, 2, tzinfo=timezone.utc)))
         s.commit()
     for mod in (bot, feedback):
         monkeypatch.setattr(mod, "get_session", lambda: Session(engine))
@@ -135,11 +136,11 @@ def test_poll_once_raises_on_fetch_failure_and_survives_bad_update(mem_db, monke
 def named_db(mem_db):
     with Session(mem_db) as s:
         s.add(RawTweet(tweet_id="9", handle="SemiAnalysis_", author_name="SemiAnalysis",
-                       text="x", created_at=datetime.utcnow()))
+                       text="x", created_at=utcnow()))
         s.add(RawTweet(tweet_id="10", handle="semianalysis_jobs", author_name="SA Careers",
-                       text="y", created_at=datetime.utcnow()))
+                       text="y", created_at=utcnow()))
         s.add(RawTweet(tweet_id="11", handle="AswathDamodaran", author_name="Aswath Damodaran",
-                       text="z", created_at=datetime.utcnow()))
+                       text="z", created_at=utcnow()))
         s.commit()
     return mem_db
 

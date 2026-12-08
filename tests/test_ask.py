@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy.pool import StaticPool
@@ -7,7 +7,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 from agents import ask, bot, telegram
 from db.models import AppSettings, RawTweet, TweetEmbedding
 
-NOW = datetime(2026, 12, 8, 12)
+NOW = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
 TOPICS = ["nvidia", "hormuz", "fed"]
 
 

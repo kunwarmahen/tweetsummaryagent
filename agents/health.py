@@ -15,6 +15,7 @@ good collect after an alerted streak.
 """
 from __future__ import annotations
 
+from timeutil import utcnow
 import logging
 import smtplib
 import ssl
@@ -162,7 +163,7 @@ _REALERT_DAYS = 7
 
 def quiet_accounts(now: datetime | None = None) -> list[dict]:
     """Followed accounts whose last 7 days fell well below their prior 4-week weekly average."""
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     week, base_start = now - timedelta(days=7), now - timedelta(days=35)
     with get_session() as s:
         followed = {r.handle.lower(): r.handle for r in s.exec(select(FollowedAccount)
@@ -186,7 +187,7 @@ def quiet_accounts(now: datetime | None = None) -> list[dict]:
 
 def check_quiet_accounts(now: datetime | None = None) -> list[str]:
     """Daily: alert on newly quiet accounts (each at most weekly); clear recovered ones."""
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     stats = quiet_accounts(now)
     newly: list[dict] = []
     with get_session() as s:
