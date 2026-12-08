@@ -82,6 +82,10 @@ class AppSettings(SQLModel, table=True):
     # press is processed exactly once across restarts.
     telegram_update_offset: int = 0
 
+    # Instant alerts: a fresh VIP post scoring at/above the threshold is pushed right away.
+    instant_alerts: bool = True
+    instant_alert_threshold: float = 9.0
+
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -205,6 +209,17 @@ class PickHistory(SQLModel, table=True):
     boost: float = 0.0
     delivered_at: datetime = Field(default_factory=datetime.utcnow, index=True)
     embedding: Optional[str] = None      # JSON unit vector (nomic-embed-text)
+
+
+class InstantAlert(SQLModel, table=True):
+    """A post already pushed as an instant alert (so it's never sent twice)."""
+    __tablename__ = "instant_alerts"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    tweet_id: str = Field(index=True, unique=True)
+    handle: str = ""
+    score: float = 0.0
+    sent_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class PickFeedback(SQLModel, table=True):

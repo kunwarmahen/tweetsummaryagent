@@ -497,6 +497,8 @@ def save_settings(
     process_enabled: str = Form(None),
     include_retweets: str = Form(None),
     stitch_threads: str = Form(None),
+    instant_alerts: str = Form(None),
+    instant_alert_threshold: float = Form(9.0),
 ):
     with get_session() as s:
         cfg = get_settings(s)
@@ -523,6 +525,8 @@ def save_settings(
         cfg.stitch_threads = stitch_threads is not None
         cfg.thread_mode = ThreadMode(thread_mode)
         cfg.thread_gap_minutes = max(1, thread_gap_minutes)
+        cfg.instant_alerts = instant_alerts is not None
+        cfg.instant_alert_threshold = max(0.0, min(10.0, instant_alert_threshold))
         cfg.updated_at = datetime.utcnow()
         s.add(cfg)
         s.commit()

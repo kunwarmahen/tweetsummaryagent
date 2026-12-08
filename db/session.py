@@ -50,6 +50,8 @@ _MIGRATIONS = {
         "timezone": "VARCHAR DEFAULT 'America/New_York'",
         "collect_cursor": "INTEGER DEFAULT 0",
         "telegram_update_offset": "INTEGER DEFAULT 0",
+        "instant_alerts": "BOOLEAN DEFAULT 1",
+        "instant_alert_threshold": "FLOAT DEFAULT 9.0",
     },
     "account_settings": {
         "important": "BOOLEAN DEFAULT 0",

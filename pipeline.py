@@ -497,6 +497,7 @@ def collect(trigger: str = "schedule", deep: bool = False) -> int:
     try:
         Collector(ctx, skip_known=not deep).run(state)
         added = _archive_raw(None, state)
+        _instant_alerts(ctx, state)
         _refresh_daily_stats()
     except Exception as e:
         _finish_job_run(job_id, len(state.raw_tweets), 0, "error", str(e))
@@ -704,6 +705,17 @@ def deliver(min_window_hours: int | None = None) -> DigestRun | None:
         logger.exception("Delivery run %s failed", run_id)
         raise
     return state
+
+
+def _instant_alerts(ctx: AgentContext, state: DigestRun) -> None:
+    """Push any standout fresh VIP post right away. Never fails a collect."""
+    try:
+        from agents import instant
+        n = instant.check(ctx, state.raw_tweets)
+        if n:
+            logger.info("Sent %d instant alert(s)", n)
+    except Exception:
+        logger.exception("Instant alert check failed")
 
 
 def _record_picks(run_id: int, state: DigestRun) -> None:
