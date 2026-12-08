@@ -43,6 +43,7 @@ HELP = (
     "/search words — search your saved tweets (add @handle to narrow to one account)\n"
     "/who name — an account's recent tweets and how you've rated it (part of a name is fine; "
     "or reply to a pick with /who)\n"
+    "/ask question — answered from your saved tweets, with sources (e.g. /ask what's new with Nvidia this week)\n"
     "/accounts — which followed accounts never make your digest, and which deserve VIP\n"
     "Tap 👍/👎 under any pick to teach the radar your taste."
 )
@@ -369,13 +370,67 @@ def handle_button(token: str, chat_id: str, cq: dict) -> None:
         logger.info("Marked @%s VIP via Telegram", handle)
 
 
+_ask_lock = threading.Lock()
+
+
+def _md_to_html(md: str) -> str:
+    """The model writes light Markdown; Telegram's HTML mode needs tags (and escaping)."""
+    import re as _re
+
+    out = _esc(md)
+    out = _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", out)
+    out = _re.sub(r"(?m)^\s*[*-]\s+", "• ", out)
+    out = _re.sub(r"(?<![*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])", r"<i>\1</i>", out)
+    return out
+
+
+def _format_answer(res: dict, question: str) -> str:
+    text = f"💬 <b>{_esc(question)}</b>\n<i>from your saved tweets, last {res['days']} day(s)</i>\n\n"
+    text += _md_to_html(res["answer"])
+    if res["sources"]:
+        hits = res.get("hits") or res["sources"]
+        lines = []
+        for r in res["sources"][:8]:
+            n = hits.index(r) + 1 if r in hits else "?"
+            who = f'<a href="{_esc(r.url)}">@{_esc(r.handle)}</a>' if r.url else f"@{_esc(r.handle)}"
+            lines.append(f"[{n}] {who}")
+        text += "\n\n<b>Sources</b>\n" + "\n".join(lines)
+    return text
+
+
+def cmd_ask(token: str, chat_id: str, arg: str) -> None:
+    """Answer from the archive in a worker thread, so presses and other commands keep flowing
+    while the local model thinks (~10-60s)."""
+    question = arg.strip()
+    if not question:
+        telegram.send_message(token, chat_id, "Usage: /ask what did people say about the Fed this week\n"
+                              "(add 'today' or 'this month', or start with e.g. 3d, to set the range)")
+        return
+    if not _ask_lock.acquire(blocking=False):
+        telegram.send_message(token, chat_id, "Still working on the previous question — one at a time.")
+        return
+    telegram.send_message(token, chat_id, "🔎 Reading your saved tweets…", silent=True)
+
+    def work():
+        try:
+            from agents import ask
+            res = ask.answer(question)
+            _send_long(token, chat_id, _format_answer(res, question), [])
+        except Exception as e:
+            logger.exception("/ask failed")
+            telegram.send_message(token, chat_id, f"Sorry, that failed: {_esc(str(e))[:200]}")
+        finally:
+            _ask_lock.release()
+    threading.Thread(target=work, name="bot-ask", daemon=True).start()
+
+
 def cmd_accounts(token: str, chat_id: str, arg: str) -> None:
     from agents import accounts_report
     for text, kb in accounts_report.messages(accounts_report.build()):
         telegram.send_message(token, chat_id, text, reply_markup=kb, silent=kb is not None)
 
 
-COMMANDS = {"more": cmd_more, "accounts": cmd_accounts, "search": cmd_search, "who": cmd_who,
+COMMANDS = {"more": cmd_more, "accounts": cmd_accounts, "ask": cmd_ask, "search": cmd_search, "who": cmd_who,
             "help": lambda tok, chat, arg: telegram.send_message(tok, chat, HELP),
             "start": lambda tok, chat, arg: telegram.send_message(tok, chat, HELP)}
 
@@ -435,6 +490,7 @@ def poll_once(token: str, chat_id: str, timeout: int = LONG_POLL_SECONDS) -> int
 _MENU = [{"command": "more", "description": "Next-best tweets that didn't make the digest"},
          {"command": "search", "description": "Search your saved tweets"},
          {"command": "who", "description": "An account's recent tweets and your votes"},
+         {"command": "ask", "description": "Ask a question, answered from your saved tweets"},
          {"command": "accounts", "description": "Who earns their place in your feed"},
          {"command": "help", "description": "What this bot can do"}]
 

@@ -3,6 +3,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Optional
 
+from sqlalchemy import Column, LargeBinary
 from sqlmodel import Field, SQLModel
 
 
@@ -220,6 +221,17 @@ class InstantAlert(SQLModel, table=True):
     handle: str = ""
     score: float = 0.0
     sent_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class TweetEmbedding(SQLModel, table=True):
+    """Cached nomic-embed-text vector per archived tweet (float32 bytes), for /ask retrieval.
+    Pruned after ~35 days — /ask looks back at most 30."""
+    __tablename__ = "tweet_embeddings"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    tweet_id: str = Field(index=True, unique=True)
+    vec: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
 
 
 class PickFeedback(SQLModel, table=True):
