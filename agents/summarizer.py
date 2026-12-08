@@ -306,12 +306,26 @@ class Summarizer(Agent):
         """Return {tweet_id: one-line why-it-matters} for the chosen picks (one LLM call)."""
         if not picks:
             return {}
-        lines = [
-            f'[{i}] @{t.handle}: {full_text(t, _MAX_TEXT)}'
-            for i, t in enumerate(picks)
-        ]
+        from agents.articles import context_for
+        try:
+            articles = context_for(picks)     # {tweet_id: {site, title, description}}
+        except Exception:
+            self.log.exception("Linked-article lookup failed; writing why-lines without it")
+            articles = {}
+        lines = []
+        for i, t in enumerate(picks):
+            line = f'[{i}] @{t.handle}: {full_text(t, _MAX_TEXT)}'
+            a = articles.get(t.tweet_id)
+            if a:
+                line += f' [linked article ({a["site"]}): {a["title"]} — {a["description"][:300]}]'
+                if not t.card:
+                    t.card = f'{a["title"]} · {a["site"]}'     # shown under the pick
+            lines.append(line)
+        if articles:
+            self.log.info("Read %d linked articles for why-lines", len(articles))
         prompt = (
-            "For each pick, write the one-line why-it-matters.\n\n" + "\n".join(lines) +
+            "For each pick, write the one-line why-it-matters. When a linked article is given, "
+            "ground the line in what the article says.\n\n" + "\n".join(lines) +
             '\n\nRespond: {"lines":[{"i":0,"why":"..."}, ...]}'
         )
         data = self._chat_json(prompt, system=self._RADAR_WHY_SYSTEM)

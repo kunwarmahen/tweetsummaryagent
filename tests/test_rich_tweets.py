@@ -70,3 +70,35 @@ def test_telegram_pick_shows_quote_and_link():
                                                  card="Story title")]}
     msg = telegram.format_radar_pick(th)
     assert "↪ <i>@b: big news</i>" in msg and "🔗 Story title" in msg
+
+
+def test_article_meta_parsing_and_private_hosts_refused(monkeypatch):
+    from agents import articles
+    page = ('<html><head><meta property="og:title" content="Datacenter Model &amp; Forecast">'
+            '<meta name="description" content="Site-level forecasts."></head></html>')
+    monkeypatch.setattr(articles, "resolve", lambda url: ("https://www.semianalysis.com/x", page))
+    got = articles.summarize_link("https://t.co/abc")
+    assert got == {"url": "https://www.semianalysis.com/x", "site": "semianalysis.com",
+                   "title": "Datacenter Model & Forecast", "description": "Site-level forecasts."}
+    assert articles._public("http://127.0.0.1/") is False
+    assert articles._public("http://10.0.0.5/") is False
+    assert articles._public("file:///etc/passwd") is False
+
+
+def test_x_links_are_not_articles(monkeypatch):
+    from agents import articles
+    monkeypatch.setattr(articles, "resolve", lambda url: ("https://x.com/a/status/1", "<title>X</title>"))
+    assert articles.summarize_link("https://t.co/abc") is None
+
+
+def test_why_lines_use_article_and_fill_card(make_ctx, monkeypatch):
+    from agents.summarizer import Summarizer
+    sm = Summarizer(make_ctx(ollama_model="m"))
+    monkeypatch.setattr("agents.articles.context_for", lambda tw: {"1": {
+        "site": "ft.com", "title": "Power gap", "description": "Only 2 GW running"}})
+    seen = {}
+    monkeypatch.setattr(sm, "_chat_json", lambda prompt, system=None: seen.setdefault("p", prompt) and {"lines": []})
+    t = TweetItem("1", "a", "FT on power", links=["https://t.co/x"])
+    sm._why_lines([t])
+    assert "[linked article (ft.com): Power gap — Only 2 GW running]" in seen["p"]
+    assert t.card == "Power gap · ft.com"
