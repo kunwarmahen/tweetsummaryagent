@@ -17,6 +17,9 @@ WORKDIR /app
 # the testing build and flags it, and the collector's launcher prefers channel="chrome" anyway
 # (same hardened path as the host).
 COPY requirements.txt .
+# libatomic1: Playwright's bundled Node driver (>=1.65) links against it; slim lacks it.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
 RUN pip install -r requirements.txt \
     && python -m playwright install --with-deps chrome
 

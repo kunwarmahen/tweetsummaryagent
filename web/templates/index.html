@@ -96,6 +96,22 @@
 {% endif %}
 
 <div class="card">
+  <div class="flex-between" style="margin-bottom:8px;">
+    <strong>What your radar has learned</strong>
+    <span class="muted" style="font-size:13px;">last {{ fb.days }} days</span>
+  </div>
+  {% if fb.up or fb.down %}
+  <div class="muted" style="line-height:1.9;">
+    <div>👍 {{ fb.up }} · 👎 {{ fb.down }} — your votes are used as examples when scoring tweets.</div>
+    {% if fb.boosted %}<div>Ranked higher: {% for h, b in fb.boosted %}@{{ h }} <span style="font-size:12px;">(+{{ b }})</span>{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
+    {% if fb.sunk %}<div>Ranked lower: {% for h, b in fb.sunk %}@{{ h }} <span style="font-size:12px;">({{ b }})</span>{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
+  </div>
+  {% else %}
+  <div class="muted">No votes yet. Tap 👍/👎 under picks in Telegram, or on the digest page, and the radar will start ranking toward your taste.</div>
+  {% endif %}
+</div>
+
+<div class="card">
   <strong>Current config</strong>
   <div class="muted" style="margin-top:8px; line-height:1.8;">
     Model: <code>{{ cfg.ollama_model }}</code> ·

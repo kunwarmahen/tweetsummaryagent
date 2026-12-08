@@ -111,6 +111,16 @@ def collect_guarded(trigger: str = "schedule") -> int:
         return 0
     finally:
         _run_lock.release()
+        _check_collection_health()
+
+
+def _check_collection_health() -> None:
+    """Alert if collection has quietly stopped working (expired cookies, throttling)."""
+    try:
+        from agents import health
+        health.check_collection()
+    except Exception:
+        logger.exception("Collection health check failed")
 
 
 def refresh_draft_guarded(trigger: str = "schedule") -> DigestRun | None:

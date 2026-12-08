@@ -265,9 +265,16 @@ class Summarizer(Agent):
             self.log.info("Radar sanity gate dropped %d of %d picks", len(picks) - len(kept), len(picks))
         return kept or picks       # never let the gate empty the digest
 
-    def _score_tweets(self, tweets: list[TweetItem], topics: list[str]) -> dict[str, float]:
-        """Return {tweet_id: 0-10 score}. Batched so a small model stays coherent."""
+    def _score_tweets(self, tweets: list[TweetItem], topics: list[str],
+                      profile=None) -> dict[str, float]:
+        """Return {tweet_id: 0-10 score}. Batched so a small model stays coherent.
+
+        `profile` (agents.feedback.FeedbackProfile) adds the reader's 👍/👎 examples to the prompt
+        and nudges each score by the author's learned per-account bias.
+        """
         system = self._radar_score_system(topics)
+        if profile is not None:
+            system += profile.prompt_block()
         scores: dict[str, float] = {}
         for start in range(0, len(tweets), self._RADAR_BATCH):
             batch = tweets[start:start + self._RADAR_BATCH]
@@ -289,7 +296,8 @@ class Summarizer(Agent):
                     except (TypeError, ValueError):
                         pass
             for i, t in enumerate(batch):
-                scores[t.tweet_id] = by_idx.get(i, 0.0)
+                score = by_idx.get(i, 0.0)
+                scores[t.tweet_id] = profile.adjust(t.handle, score) if profile else score
         return scores
 
     def _why_lines(self, picks: list[TweetItem]) -> dict[str, str]:
@@ -320,15 +328,19 @@ class Summarizer(Agent):
         VIP ('important') accounts get a small reserved section so they're never crowded out,
         but they don't dominate: the rest of the slots go to the model's own top picks.
         """
+        from agents.feedback import load_profile
         from agents.priority import load_important
 
         tweets = state.filtered_tweets
         topics = self._topics()
         important = load_important()                      # {handle_lower: color}
+        profile = load_profile()                          # reader's 👍/👎 (empty = cold start)
         keep = self.ctx.app_settings.max_themes or self._RADAR_KEEP
 
-        self.log.info("Radar: scoring %d tweets with %s", len(tweets), self.ctx.app_settings.ollama_model)
-        scores = self._score_tweets(tweets, topics)
+        self.log.info("Radar: scoring %d tweets with %s (feedback: %d liked, %d disliked, %d account biases)",
+                      len(tweets), self.ctx.app_settings.ollama_model, len(profile.liked),
+                      len(profile.disliked), len(profile.account_bias))
+        scores = self._score_tweets(tweets, topics, profile)
         state.tweet_scores = scores          # kept so the reporter can rank the "skipped" peek
 
         vip, other = [], []

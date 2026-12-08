@@ -85,12 +85,14 @@ def dashboard(request: Request):
         excluded_count = s.exec(select(func.count(ExcludedAccount.id))).one()
         spark = analytics.daily_series(s, days=14)
         trending = analytics.trending_themes(s, days=7, limit=3)
+    from agents import feedback
+    fb = feedback.stats()
     sparkline = {"labels": [d.date for d in spark], "tweets": [d.tweet_count for d in spark]}
     return templates.TemplateResponse(request, "index.html", {
         "cfg": cfg, "last_run": last_run, "draft": draft,
         "run_count": run_count, "tweet_count": tweet_count, "raw_count": raw_count,
         "excluded_count": excluded_count, "running": is_running(),
-        "sparkline": sparkline, "trending": trending,
+        "sparkline": sparkline, "trending": trending, "fb": fb,
     })
 
 
@@ -571,13 +573,80 @@ def activity(request: Request):
     })
 
 
+_FEEDBACK_SCRIPT = """
+<style>
+.fb-bar{display:inline-flex;gap:6px;margin-top:6px}
+.fb-bar button{border:1px solid #cfd9de;background:#fff;border-radius:999px;padding:2px 10px;
+  font-size:13px;cursor:pointer;color:#536471}
+.fb-bar button.on{background:#e8f5fd;border-color:#1d9bf0;color:#0f1419}
+</style>
+<script>
+(function(){
+  const votes = __VOTES__;
+  function bar(el){
+    const id = el.dataset.tweetId, skipped = el.dataset.skipped === "1";
+    const wrap = document.createElement("div"); wrap.className = "fb-bar";
+    const sides = skipped ? [[1,"👍 should've been picked"]] : [[1,"👍"],[-1,"👎"]];
+    const btns = sides.map(([v,label]) => {
+      const b = document.createElement("button"); b.type = "button"; b.textContent = label;
+      b.title = v > 0 ? "More like this" : "Less like this";
+      b.onclick = async () => {
+        const next = votes[id] === v ? 0 : v;           // click the active side again to clear
+        const r = await fetch("/feedback", {method:"POST", headers:{"Content-Type":"application/json"},
+                              body: JSON.stringify({tweet_id:id, verdict:next})});
+        if (r.ok) { votes[id] = next; paint(); }
+      };
+      b.dataset.v = v; return b;
+    });
+    function paint(){ btns.forEach(b => b.classList.toggle("on", votes[id] === +b.dataset.v)); }
+    btns.forEach(b => wrap.appendChild(b)); paint(); el.appendChild(wrap);
+  }
+  document.querySelectorAll("[data-tweet-id]").forEach(bar);
+})();
+</script>
+"""
+
+
+def _with_feedback(html: str) -> str:
+    """Add 👍/👎 buttons to a radar digest viewed in the UI (the emailed copy stays static)."""
+    import json
+    import re
+
+    from agents import feedback
+
+    ids = re.findall(r'data-tweet-id="([^"]+)"', html)
+    if not ids:
+        return html
+    votes = json.dumps(feedback.verdicts(ids)).replace("</", "<\\/")
+    script = _FEEDBACK_SCRIPT.replace("__VOTES__", votes)
+    return html.replace("</body>", script + "</body>") if "</body>" in html else html + script
+
+
+@router.post("/feedback")
+async def post_feedback(request: Request):
+    """Record a 👍/👎 from the web digest viewer. Body: {"tweet_id": "...", "verdict": 1|-1|0}."""
+    from fastapi.responses import JSONResponse
+
+    from agents import feedback
+
+    try:
+        body = await request.json()
+        tweet_id, verdict = str(body["tweet_id"]), int(body["verdict"])
+    except (ValueError, KeyError, TypeError):
+        return JSONResponse({"ok": False, "error": "bad request"}, status_code=400)
+    if verdict not in (-1, 0, 1):
+        return JSONResponse({"ok": False, "error": "verdict must be -1, 0 or 1"}, status_code=400)
+    feedback.record(tweet_id, verdict, source="web")
+    return JSONResponse({"ok": True})
+
+
 @router.get("/digest/{run_id}", response_class=HTMLResponse)
 def view_digest(run_id: int):
     with get_session() as s:
         row = s.get(DigestRun, run_id)
     if not row or not row.digest_path or not Path(row.digest_path).exists():
         return HTMLResponse("<p>Digest not found.</p>", status_code=404)
-    return HTMLResponse(Path(row.digest_path).read_text())
+    return HTMLResponse(_with_feedback(Path(row.digest_path).read_text()))
 
 
 @router.get("/activity/{job_id}/digest", response_class=HTMLResponse)
@@ -592,4 +661,4 @@ def view_job_digest(job_id: int):
     path = Path(row.digest_path).resolve()
     if base not in path.parents or not path.is_file():
         return HTMLResponse("<p>Digest not found.</p>", status_code=404)
-    return HTMLResponse(path.read_text())
+    return HTMLResponse(_with_feedback(path.read_text()))

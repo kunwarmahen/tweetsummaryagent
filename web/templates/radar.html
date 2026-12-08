@@ -24,7 +24,7 @@
 
         {# macro: one pick — why-line above the quoted tweet #}
         {% macro pick(p) %}
-          <div style="margin:0 0 18px;">
+          <div data-tweet-id="{{ p.tweet.tweet_id }}" style="margin:0 0 18px;">
             <div style="font-size:17px;font-weight:650;line-height:1.35;color:{{ p.color or '#b8391a' }};margin-bottom:8px;">
               {{ p.why }}
             </div>
@@ -69,7 +69,7 @@
         </summary>
         <div style="margin-top:16px;border-top:1px solid #e1e8ed;padding-top:16px;">
           {% for t in skipped_tweets %}
-          <div style="font-size:13px;line-height:1.45;margin-bottom:12px;color:#536471;">
+          <div data-tweet-id="{{ t.tweet_id }}" data-skipped="1" style="font-size:13px;line-height:1.45;margin-bottom:12px;color:#536471;">
             <a href="{{ t.url or ('https://x.com/' ~ t.handle) }}" style="color:#536471;font-weight:600;text-decoration:none;">@{{ t.handle }}</a>
             <span style="color:#8899a6;">&middot; {{ t.likes }}&#9829; {{ t.retweets }}&#8635;</span><br>
             {{ (t.text or '')|tidy|e|replace('\n', ' ')|truncate(160, True) }}

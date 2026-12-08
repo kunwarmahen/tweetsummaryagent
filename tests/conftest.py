@@ -16,3 +16,10 @@ def make_ctx():
             logger=logging.getLogger("test"),
         )
     return _make
+
+
+@pytest.fixture(autouse=True)
+def _no_real_feedback(monkeypatch):
+    """Radar scoring reads the reader's 👍/👎 from the DB; keep tests off the real database."""
+    from agents import feedback
+    monkeypatch.setattr(feedback, "load_profile", lambda days=30: feedback.FeedbackProfile())

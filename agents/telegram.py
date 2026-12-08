@@ -22,6 +22,23 @@ def _esc(text: str) -> str:
     return html.escape(text or "", quote=False)
 
 
+def _header(themes: list[dict], date_str: str, total_tweets: int,
+            important: dict[str, str], radar: bool) -> str:
+    unit = "picks" if radar else "themes"
+    header = (f"📡 <b>Your Radar</b> — {_esc(date_str)}" if radar
+              else f"📰 <b>Daily X Digest</b> — {_esc(date_str)}")
+    header += f"\n{total_tweets} tweets · {len(themes)} {unit}"
+    # Legend line of important accounts actually present.
+    present = []
+    for th in themes:
+        for t in th["tweets"]:
+            if t.handle.lower() in important and t.handle not in present:
+                present.append(t.handle)
+    if present:
+        header += "\n⭐ Important: " + ", ".join(f"@{_esc(h)}" for h in present)
+    return header
+
+
 def format_messages(themes: list[dict], date_str: str, total_tweets: int,
                     important: dict[str, str] | None = None, radar: bool = False) -> list[str]:
     """Render themes into one or more Telegram-HTML message strings.
@@ -32,20 +49,7 @@ def format_messages(themes: list[dict], date_str: str, total_tweets: int,
     shown above the linked tweet, rather than a theme title over a bullet list.
     """
     important = important or {}
-    unit = "picks" if radar else "themes"
-    header = (f"📡 <b>Your Radar</b> — {_esc(date_str)}" if radar
-              else f"📰 <b>Daily X Digest</b> — {_esc(date_str)}")
-    header += f"\n{total_tweets} tweets · {len(themes)} {unit}"
-
-    # Legend line of important accounts actually present.
-    present = []
-    for th in themes:
-        for t in th["tweets"]:
-            if t.handle.lower() in important and t.handle not in present:
-                present.append(t.handle)
-    if present:
-        header += "\n⭐ Important: " + ", ".join(f"@{_esc(h)}" for h in present)
-
+    header = _header(themes, date_str, total_tweets, important, radar)
     if not themes:
         return [header + "\n\n<i>No new tweets in the selected window.</i>"]
 
@@ -82,26 +86,36 @@ def format_messages(themes: list[dict], date_str: str, total_tweets: int,
     return messages
 
 
-def send_message(token: str, chat_id: str, text: str) -> bool:
-    url = API.format(token=token, method="sendMessage")
-    payload = json.dumps({
-        "chat_id": chat_id, "text": text,
-        "parse_mode": "HTML", "disable_web_page_preview": True,
-    }).encode()
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+def _call(token: str, method: str, payload: dict, timeout: int = 30) -> dict | None:
+    """POST a Bot API method; returns the decoded `result` (or None on any failure)."""
+    url = API.format(token=token, method=method)
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return 200 <= r.status < 300
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            body = json.loads(r.read() or b"{}")
+            return body.get("result", {}) if body.get("ok", True) else None
     except urllib.error.HTTPError as e:
-        logger.error("Telegram send failed: %s %s", e.code, e.read().decode(errors="ignore")[:200])
-        return False
+        logger.error("Telegram %s failed: %s %s", method, e.code,
+                     e.read().decode(errors="ignore")[:200])
     except Exception as e:
-        logger.error("Telegram send failed: %s", e)
-        return False
+        logger.error("Telegram %s failed: %s", method, e)
+    return None
+
+
+def send_message(token: str, chat_id: str, text: str, reply_markup: dict | None = None,
+                 silent: bool = False) -> bool:
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+               "disable_web_page_preview": True, "disable_notification": silent}
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    return _call(token, "sendMessage", payload) is not None
 
 
 def send_digest(token: str, chat_id: str, themes: list[dict], date_str: str, total_tweets: int,
                 important: dict[str, str] | None = None, radar: bool = False) -> bool:
+    if radar:
+        return send_radar(token, chat_id, themes, date_str, total_tweets, important)
     messages = format_messages(themes, date_str, total_tweets, important, radar=radar)
     ok = True
     for msg in messages:
@@ -110,12 +124,65 @@ def send_digest(token: str, chat_id: str, themes: list[dict], date_str: str, tot
     return ok
 
 
-def get_updates(token: str) -> list[dict]:
-    """Fetch recent updates — used to discover the chat id during setup."""
-    url = API.format(token=token, method="getUpdates")
-    try:
-        with urllib.request.urlopen(url, timeout=30) as r:
-            return json.loads(r.read()).get("result", [])
-    except Exception as e:
-        logger.error("getUpdates failed: %s", e)
-        return []
+# ---------------------------------------------------------------- radar + 👍/👎 feedback
+def feedback_keyboard(tweet_id: str, current: int = 0) -> dict:
+    """Inline 👍/👎 buttons for one pick; the chosen side is marked ✅ (pressing again re-votes)."""
+    up = "✅ 👍" if current > 0 else "👍"
+    down = "✅ 👎" if current < 0 else "👎"
+    return {"inline_keyboard": [[
+        {"text": up, "callback_data": f"fb:+:{tweet_id}"},
+        {"text": down, "callback_data": f"fb:-:{tweet_id}"},
+    ]]}
+
+
+def format_radar_pick(theme: dict, important: dict[str, str] | None = None) -> str:
+    from agents.util import tidy_tweet_text
+
+    important = important or {}
+    t = theme["tweets"][0]
+    handle = _esc(t.handle)
+    star = "⭐ " if t.handle.lower() in important else ""
+    link = f'<a href="{_esc(t.url)}">@{handle}</a>' if t.url else f"@{handle}"
+    snippet = _esc(tidy_tweet_text(t.text or "").replace("\n", " ")[:300])
+    return f"💡 <b>{_esc(theme['summary'])}</b>\n{star}{link}: {snippet}"
+
+
+def send_radar(token: str, chat_id: str, themes: list[dict], date_str: str, total_tweets: int,
+               important: dict[str, str] | None = None) -> bool:
+    """Radar delivery: a header, then one message per pick carrying its own 👍/👎 buttons.
+
+    Only the header notifies; picks are sent silently so the phone buzzes once, not nine times.
+    """
+    header = _header(themes, date_str, total_tweets, important or {}, radar=True)
+    if themes:
+        header += "\n<i>Tap 👍/👎 on picks to teach the radar your taste.</i>"
+    else:
+        header += "\n\n<i>Nothing cleared the bar today.</i>"
+    ok = send_message(token, chat_id, header)
+    for th in themes:
+        if not th.get("tweets"):
+            continue
+        tid = th["tweets"][0].tweet_id
+        if not send_message(token, chat_id, format_radar_pick(th, important),
+                            reply_markup=feedback_keyboard(tid), silent=True):
+            ok = False
+    return ok
+
+
+def answer_callback(token: str, callback_id: str, text: str) -> None:
+    """Acknowledge a button press (stops the client spinner; shows a brief toast)."""
+    _call(token, "answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
+
+
+def edit_reply_markup(token: str, chat_id: str, message_id: int, markup: dict) -> None:
+    _call(token, "editMessageReplyMarkup",
+          {"chat_id": chat_id, "message_id": message_id, "reply_markup": markup})
+
+
+def get_updates(token: str, offset: int | None = None) -> list[dict]:
+    """Fetch pending updates (chat-id discovery during setup, and 👍/👎 button presses)."""
+    payload: dict = {"timeout": 0, "allowed_updates": ["message", "callback_query"]}
+    if offset:
+        payload["offset"] = offset
+    result = _call(token, "getUpdates", payload)
+    return result if isinstance(result, list) else []

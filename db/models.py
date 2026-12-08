@@ -78,6 +78,10 @@ class AppSettings(SQLModel, table=True):
     embedding_model: str = "nomic-embed-text"
     similarity_threshold: float = 0.55   # cosine; higher = tighter themes
 
+    # Telegram getUpdates cursor (internal): the next update_id to fetch, so each 👍/👎 button
+    # press is processed exactly once across restarts.
+    telegram_update_offset: int = 0
+
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -161,6 +165,25 @@ class JobRun(SQLModel, table=True):
     secondary_count: int = 0
     digest_path: Optional[str] = None    # process cycles: the interim digest HTML they rendered
     error: Optional[str] = None
+
+
+class PickFeedback(SQLModel, table=True):
+    """The reader's 👍/👎 verdict on a tweet (a radar pick, or a skipped one they wish was picked).
+
+    One row per tweet — the latest vote wins, so changing your mind just flips `verdict`. Handle
+    and text are copied in so the scoring prompt can use them as examples without a join (and
+    they survive a run deletion that prunes raw_tweets).
+    """
+    __tablename__ = "pick_feedback"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    tweet_id: str = Field(index=True, unique=True)
+    handle: str = Field(default="", index=True)
+    text: str = ""
+    verdict: int = 0                      # +1 = 👍 more like this, -1 = 👎 less like this
+    source: str = "web"                   # 'telegram' | 'web'
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow, index=True)
 
 
 class RawTweet(SQLModel, table=True):
