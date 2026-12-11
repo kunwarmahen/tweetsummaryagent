@@ -28,18 +28,8 @@ _STATUS_RE = re.compile(r"/status/(\d+)")
 _HANDLE_RE = re.compile(r"@([A-Za-z0-9_]+)")
 _COUNT_RE = re.compile(r"([\d,.]+)")
 
-# JS run in-page to extract every visible tweet at once (robust + fast).
-#
-# Thread / reply detection: X dropped the "Replying to @x" label from with_replies timelines, so
-# we read its conversation markup instead. A tweet that continues the one above it has a short
-# vertical connector line at the very top of its avatar column, and connected tweets sit in
-# adjacent timeline cells (groups are separated by empty spacer cells). Walking each connected
-# group back to its first tweet gives `chainRoot`: the author whose post started the chain.
-#   chainRoot == the account itself  -> a self-thread continuation (stitched into one item)
-#   chainRoot == someone else        -> a reply in someone else's conversation (dropped)
-#   chainRoot === null with chained  -> the chain's start scrolled out of the virtualized list;
-#                                       the caller keeps whatever it recorded on an earlier pass.
-_EXTRACT_JS = """
+# The pre-Dec-2026 extractor (data-testid layout), kept as a fallback for _EXTRACT_JS.
+_LEGACY_EXTRACT_JS = """
 () => {
   const handleOf = a => {
     const un = a.querySelector('[data-testid="User-Name"]');
@@ -116,11 +106,142 @@ _EXTRACT_JS = """
 }
 """
 
+# JS run in-page to extract every visible tweet at once (robust + fast).
+#
+# X rebuilt its web UI in Dec 2026 and dropped almost every data-testid. The current layout:
+#   - a timeline is a virtualized list of <li data-index> rows; each row holds one post, or a
+#     whole conversation (a post and the continuations under it) as several <article>s
+#   - a post's parts carry id suffixes: -author, -time (the status link), -text, -social
+#     ("Pinned", "X reposted"), -attachments (media / link card), -counts
+#   - a quoted post is a nested <article> inside div[data-slot="embedded-tweet-frame"], whose
+#     data-href is the quoted post's /handle/status/id
+#   - engagement is one aria-label: "7 replies, 4 reposts, 16 likes, 8 bookmarks, 2258 views"
+#   - a post page's focal post has no id suffixes: its status link is the first own
+#     /handle/status/id link, and its text is the first div[dir=auto][lang]
+#   - the time link shows only relative text ("28m"), so the date comes from the post ID: X IDs
+#     are snowflakes whose top bits are milliseconds since 2010-11-04T01:42:54.657Z
+#
+# Thread / reply detection: a post that continues the one above it has a short vertical
+# connector line just above its avatar. Walking each connected group back to its first post
+# gives `chainRoot`: the author whose post started the chain.
+#   chainRoot == the account itself  -> a self-thread continuation (stitched into one item)
+#   chainRoot == someone else        -> a reply in someone else's conversation (dropped)
+#   chainRoot === null with chained  -> the chain's start isn't rendered (other row / scrolled
+#                                       out); the caller keeps whatever it recorded earlier.
+# If the page still has the old testid layout, the previous extractor (`legacy`) runs instead.
+_EXTRACT_JS = """
+() => {
+  const legacy = LEGACY_FN;
+  if (document.querySelector('[data-testid="cellInnerDiv"]')) return legacy();
+
+  const FRAME = '[data-slot="embedded-tweet-frame"]';
+  const STATUS = /^\\/([A-Za-z0-9_]+)\\/status\\/(\\d+)$/;
+  // Elements of this post itself: not the quoted post, not the reply composer on a post page.
+  const own = (a, sel) => Array.from(a.querySelectorAll(sel))
+    .filter(e => !e.closest(FRAME) && !e.closest('form'));
+  const one = (a, sel) => own(a, sel)[0] || null;
+  const isoFromId = id => {
+    try { return new Date(Number((BigInt(id) >> 22n) + 1288834974657n)).toISOString(); }
+    catch (e) { return null; }
+  };
+  const hasTopConnector = a => {
+    const av = a.querySelector('[data-post-avatar]');
+    const col = av && av.parentElement;
+    if (!col) return false;
+    const top = av.getBoundingClientRect().top;
+    for (const el of col.children) {
+      if (el === av) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.width <= 3 && r.height >= 2 && r.height <= 24 && r.bottom <= top + 4)
+        return true;
+    }
+    return false;
+  };
+  const count = (label, word) => {
+    const m = label.match(new RegExp('([\\\\d.,]+[KMB]?)\\\\s+' + word, 'i'));
+    return m ? m[0] : null;
+  };
+
+  const out = [];
+  let prevLi = null, root = null;
+  const posts = Array.from(document.querySelectorAll('article'))
+    .filter(a => !a.parentElement.closest('article'));
+  for (const a of posts) {
+    const li = a.closest('li[data-index]');
+    const timeEl = one(a, '[id$="-time"]');
+    const link = (timeEl && STATUS.test(timeEl.getAttribute('href') || '')) ? timeEl
+      : own(a, 'a[href*="/status/"]').find(l => STATUS.test(l.getAttribute('href') || ''));
+    if (!link) { prevLi = null; root = null; continue; }      // placeholder / ad without a post
+    const [, handle, id] = link.getAttribute('href').match(STATUS);
+
+    const authorEl = one(a, '[id$="-author"]');
+    let name = authorEl ? authorEl.innerText.split('\\n')[0].trim() : '';
+    if (!name) {
+      const n = one(a, 'a[href="/' + handle + '"] div[dir="auto"]');
+      name = n ? n.innerText.trim() : '';
+    }
+
+    const chained = hasTopConnector(a);
+    if (!chained) root = handle;                     // starts a new group
+    else if (!li || li !== prevLi) root = null;      // its predecessor isn't rendered
+    prevLi = li;
+
+    const textEl = one(a, '[id$="-text"]') || (timeEl ? null : one(a, 'div[dir="auto"][lang]'));
+
+    // The quoted post: its author comes from the frame's link, its words from its own text.
+    const frame = a.querySelector(FRAME);
+    let quoteText = null, quoteAuthor = null;
+    if (frame) {
+      const qt = frame.querySelector('[id$="-text"]') || frame.querySelector('div[dir="auto"][lang]');
+      const qm = (frame.getAttribute('data-href') || '').match(STATUS);
+      if (qt) { quoteText = qt.innerText; quoteAuthor = qm ? qm[1] : null; }
+    }
+
+    const tco = own(a, 'a[href^="https://t.co/"]');
+    const links = Array.from(new Set(tco.map(l => l.getAttribute('href'))));
+    const card = tco.find(l => l.querySelector('img'));   // a link card is a t.co link with a preview
+    const truncated = own(a, 'button').some(b => /^show more$/i.test((b.innerText || '').trim()));
+    const social = one(a, '[id$="-social"]');
+    // The engagement summary; a video player is also a labelled group, so match on content.
+    const group = one(a, '[id$="-counts"][aria-label]') || own(a, '[role="group"][aria-label]')
+      .find(g => /\\b(likes?|reposts?|views?|repl(y|ies))\\b/i.test(g.getAttribute('aria-label')));
+    const counts = group ? group.getAttribute('aria-label') : '';
+    const clean = a.cloneNode(true);
+    clean.querySelectorAll(FRAME + ', form').forEach(e => e.remove());
+    const rm = (clean.textContent || '').match(/Replying to\\s*@(\\w+)/);
+    out.push({
+      text: textEl ? textEl.innerText : '',
+      datetime: isoFromId(id),
+      url: link.href,
+      social: social ? social.innerText : null,
+      userName: name + '\\n@' + handle,
+      like: count(counts, 'likes?'),
+      rt: count(counts, 'reposts?'),
+      replyTo: rm ? rm[1] : null,
+      quoteText: quoteText,
+      quoteAuthor: quoteAuthor,
+      links: links,
+      card: card ? card.innerText.replace(/\\n+/g, ' · ').slice(0, 300) : null,
+      truncated: truncated,
+      chained: chained,
+      chainRoot: chained ? root : null,
+    });
+  }
+  return out;
+}
+""".replace("LEGACY_FN", _LEGACY_EXTRACT_JS)
+
 _FOLLOWING_JS = """
-() => Array.from(document.querySelectorAll('[data-testid="UserCell"]')).map(c => {
-  const link = c.querySelector('a[href^="/"]');
-  return link ? link.getAttribute('href').replace(/^\\//, '') : null;
-}).filter(h => h && !h.includes('/'))
+() => {
+  const legacy = Array.from(document.querySelectorAll('[data-testid="UserCell"]')).map(c => {
+    const link = c.querySelector('a[href^="/"]');
+    return link ? link.getAttribute('href') : null;
+  });
+  const rows = legacy.length ? legacy
+    : Array.from(document.querySelectorAll('li[data-index] [role="link"][data-href]'))
+        .map(c => c.getAttribute('data-href'));
+  return rows.filter(h => h).map(h => h.replace(/^\\//, '')).filter(h => h && !h.includes('/'));
+}
 """
 
 
