@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% set active = 'bookmarks' %}
+{% block title %}Bookmarks · Twitter Summary Agent{% endblock %}
+{% block content %}
+<style>
+  .tabs { display:flex; gap:6px; margin:0 0 14px; flex-wrap:wrap; }
+  .tabs a { padding:7px 14px; border-radius:9999px; text-decoration:none; color:var(--muted); font-size:14px; border:1px solid var(--line); }
+  .tabs a.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .bm td { vertical-align:top; }
+  .bm .score { font-weight:700; font-size:16px; font-variant-numeric:tabular-nums; width:44px; }
+  .bm .tldr { font-weight:600; margin:2px 0 4px; }
+  .bm .text { color:var(--muted); font-size:13px; line-height:1.4; }
+  .bm .meta { font-size:12px; color:var(--muted); margin-top:4px; }
+  .bm .acts { white-space:nowrap; text-align:right; }
+  .bm .acts form { display:block; margin:0 0 4px; }
+  .bm .acts button { width:84px; }
+  .chip { font-size:11px; padding:1px 8px; border-radius:9999px; background:var(--bg); color:var(--muted); margin-right:4px; }
+  .chip.sent { background:#e8f5fe; color:#1a6dab; } .chip.later { background:#fef3e0; color:#b45309; }
+  .worth input { width:52px; padding:3px 6px; font-size:12px; }
+  .notice { background:#e8f5fe; color:#1a6dab; padding:10px 14px; border-radius:10px; margin-bottom:14px; font-size:14px; }
+  .brief { font-size:14px; line-height:1.5; margin-top:2px; }
+</style>
+
+<div class="flex-between">
+  <h2>Bookmarks</h2>
+  <form method="post" action="/bookmarks/drip"><button class="btn-sm">Check X &amp; send next {{ cfg.bookmark_drip_count }}</button></form>
+</div>
+<p class="sub">Your X bookmarks, ranked "still worth reading today?" The morning drip
+  ({% if cfg.bookmark_drip_enabled %}{{ '%02d:%02d'|format(cfg.bookmark_drip_hour, cfg.bookmark_drip_minute) }}{% else %}off{% endif %},
+  <a href="/settings">settings</a>) sends your newest unseen one, then the best-ranked.</p>
+
+{% if msg == 'sent' %}<div class="notice">Sending it to Telegram — it arrives once the TL;DR is written (up to a minute).</div>
+{% elif msg == 'drip' %}<div class="notice">Checking X for new bookmarks and sending the next {{ cfg.bookmark_drip_count }} to Telegram. A first run that has to rank many new bookmarks can take a while.</div>
+{% elif msg == 'brief' %}<div class="notice">Writing this week's brief; it goes to Telegram and shows up here in a few minutes.</div>{% endif %}
+
+<div class="grid" style="margin-bottom:18px;">
+  <div class="stat"><div class="n">{{ counts.waiting }}</div><div class="l">waiting ({{ counts.shown }} sent, {{ counts.later }} snoozed)</div></div>
+  <div class="stat"><div class="n">{{ counts.read }}</div><div class="l">read</div></div>
+  <div class="stat"><div class="n">{{ counts.dropped }}</div><div class="l">dropped</div></div>
+  <div class="stat"><div class="n">{{ counts.archived }}</div><div class="l">archived</div></div>
+</div>
+
+<details class="card">
+  <summary><strong>Weekly brief</strong> <span class="muted" style="font-size:13px;">
+    {% if brief %}— {{ brief.created_at|localtime('%b %d') }}{% else %}— none yet (sent Sundays with the drip){% endif %}</span></summary>
+  {% if brief %}
+  <p class="muted" style="font-size:13px;margin:10px 0 0;">That week: read {{ brief.stats.read }} · dropped {{ brief.stats.dropped }} · {{ brief.stats.waiting }} waiting{% if brief.new_saves %} · {{ brief.new_saves }} saved{% endif %}</p>
+  {% for t in brief.themes %}
+  <div style="margin-top:14px;">
+    <strong>{{ t.title }}</strong>
+    <div class="brief">{{ t.summary }}</div>
+    <ul style="margin:6px 0 0;padding-left:18px;font-size:13px;">
+      {% for p in t.posts %}<li><a href="{{ p.url }}" target="_blank" rel="noopener">@{{ p.handle }}</a> <span class="muted">{{ p.line }}</span></li>{% endfor %}
+    </ul>
+  </div>
+  {% endfor %}
+  {% endif %}
+  <form method="post" action="/bookmarks/brief" style="margin-top:12px;"><button class="btn-sm btn-ghost">Write one now</button></form>
+</details>
+
+<div class="tabs">
+  {% for t, label in [('waiting','Waiting'), ('read','Read'), ('dropped','Dropped'), ('archived','Archived')] %}
+  <a href="/bookmarks?tab={{ t }}{% if q %}&q={{ q|urlencode }}{% endif %}" class="{% if tab == t %}on{% endif %}">{{ label }} · {{ counts[t] }}</a>
+  {% endfor %}
+</div>
+
+<form method="get" action="/bookmarks" style="margin-bottom:14px;">
+  <input type="hidden" name="tab" value="{{ tab }}">
+  <div class="row"><div><input type="text" name="q" value="{{ q }}" placeholder="Search words, or @handle"></div>
+  <div style="flex:0;"><button class="btn-sm">Search</button></div></div>
+</form>
+
+{% if rows %}
+<table class="bm">
+  {% for b in rows %}
+  <tr>
+    <td class="score">{{ '%.0f'|format(b.worth) if b.worth is not none else '–' }}</td>
+    <td>
+      <a href="{{ b.url }}" target="_blank" rel="noopener"><strong>@{{ b.handle }}</strong></a>
+      {% if b.state == 'shown' %}<span class="chip sent">sent</span>{% endif %}
+      {% if b.state == 'later' %}<span class="chip later">snoozed{% if b.due_at %} till {{ b.due_at|localtime('%b %d') }}{% endif %}</span>{% endif %}
+      {% if b.thread_parts > 1 %}<span class="chip">🧵 {{ b.thread_parts }}</span>{% endif %}
+      {% if b.tldr %}<div class="tldr">{{ b.tldr }}</div>{% endif %}
+      <div class="text">{{ (b.text or '')[:280] }}{% if (b.text or '')|length > 280 %}…{% endif %}</div>
+      <div class="meta">
+        {% if b.posted_at %}posted {{ b.posted_at|localtime('%b %d, %Y') }} · {% endif %}~{{ minutes(b) }} min
+        {% if b.link_title %} · 🔗 {{ b.link_title[:80] }}{% endif %}
+        {% if b.done_at and tab != 'waiting' %} · {{ tab }} {{ b.done_at|localtime('%b %d') }}{% endif %}
+        {% if b.snoozes %} · snoozed {{ b.snoozes }}×{% endif %}
+        {% if b.removed_on_x %} · removed from X bookmarks{% endif %}
+      </div>
+      <form class="inline worth" method="post" action="/bookmarks/{{ b.tweet_id }}/worth">
+        <input type="hidden" name="back" value="{{ back }}">
+        <span class="meta">score</span> <input type="number" name="worth" min="0" max="10" step="1" value="{{ '%.0f'|format(b.worth) if b.worth is not none else '' }}">
+        <button class="btn-sm btn-ghost">Set</button>
+      </form>
+    </td>
+    <td class="acts">
+      <form method="post" action="/bookmarks/{{ b.tweet_id }}/send"><input type="hidden" name="back" value="{{ back }}"><button class="btn-sm">Send now</button></form>
+      {% if tab == 'waiting' %}
+        <form method="post" action="/bookmarks/{{ b.tweet_id }}/state"><input type="hidden" name="back" value="{{ back }}"><input type="hidden" name="state" value="read"><button class="btn-sm btn-ghost">Read</button></form>
+        <form method="post" action="/bookmarks/{{ b.tweet_id }}/state"><input type="hidden" name="back" value="{{ back }}"><input type="hidden" name="state" value="dropped"><button class="btn-sm btn-ghost">Drop</button></form>
+        <form method="post" action="/bookmarks/{{ b.tweet_id }}/state"><input type="hidden" name="back" value="{{ back }}"><input type="hidden" name="state" value="archived"><button class="btn-sm btn-ghost">Archive</button></form>
+      {% else %}
+        <form method="post" action="/bookmarks/{{ b.tweet_id }}/state"><input type="hidden" name="back" value="{{ back }}"><input type="hidden" name="state" value="new"><button class="btn-sm btn-ghost">Restore</button></form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% if pages > 1 %}
+<p style="margin-top:14px;" class="muted">
+  {% if page > 1 %}<a href="/bookmarks?tab={{ tab }}&q={{ q|urlencode }}&page={{ page - 1 }}">← previous</a> · {% endif %}
+  page {{ page }} of {{ pages }} ({{ total }} bookmarks)
+  {% if page < pages %} · <a href="/bookmarks?tab={{ tab }}&q={{ q|urlencode }}&page={{ page + 1 }}">more →</a>{% endif %}
+</p>
+{% endif %}
+{% else %}
+<p class="muted">{% if q %}No bookmarks match "{{ q }}" here.{% elif counts.total == 0 %}No bookmarks imported yet — the morning drip imports them, or use the button above.{% else %}Nothing in this tab.{% endif %}</p>
+{% endif %}
+{% endblock %}

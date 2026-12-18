@@ -125,13 +125,16 @@
 
   <div class="card">
     <strong>Bookmark drip</strong>
-    <p class="muted" style="margin:6px 0 10px;">Each morning, checks your X bookmarks and sends a few to Telegram with a TL;DR and Read / Later / Drop buttons: your newest unseen one, then the oldest in the pile. Nothing is changed on X. Send <code>/bookmarks</code> to the bot for one more any time.</p>
+    <p class="muted" style="margin:6px 0 10px;">Each morning, checks your X bookmarks and sends a few to Telegram with a TL;DR and Read / Later / Drop buttons: your newest unseen one, then the oldest in the pile. Send <code>/bookmarks</code> to the bot for one more any time.</p>
     <div class="row">
       <div><label><input type="checkbox" name="bookmark_drip_enabled" {% if cfg.bookmark_drip_enabled %}checked{% endif %}> Enabled</label></div>
       <div><label>Hour (0–23)</label><input type="number" name="bookmark_drip_hour" min="0" max="23" value="{{ cfg.bookmark_drip_hour }}"></div>
       <div><label>Minute</label><input type="number" name="bookmark_drip_minute" min="0" max="59" value="{{ cfg.bookmark_drip_minute }}"></div>
       <div><label>Bookmarks per morning</label><input type="number" name="bookmark_drip_count" min="1" max="10" value="{{ cfg.bookmark_drip_count }}"></div>
     </div>
+    <label style="margin-top:14px;"><input type="checkbox" name="bookmark_unbookmark_on_x" {% if cfg.bookmark_unbookmark_on_x %}checked{% endif %}>
+      Also remove a bookmark on X once I mark it Read or Drop</label>
+    <p class="muted" style="margin:4px 0 0;font-size:13px;">The morning run opens each one and clicks its Bookmarked button (up to 15 a day, an hour after your tap so Undo still works). This is the only thing the agent ever changes on your X account. A weekly brief of your bookmarks goes out with Sunday's drip.</p>
   </div>
 
   <div class="card">

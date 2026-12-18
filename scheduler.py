@@ -104,6 +104,14 @@ def _bookmarks_job() -> None:
         logger.info("Bookmark drip: %s", res)
     except Exception:
         logger.exception("Bookmark drip failed")
+    try:
+        with get_session() as s:
+            tz = _resolve_tz(get_settings(s).timezone)
+        if datetime.now(tz).weekday() == 6:          # Sunday: the weekly bookmark brief
+            from agents import bookmarks
+            bookmarks.weekly_brief()
+    except Exception:
+        logger.exception("Weekly bookmark brief failed")
 
 
 def _meta_job() -> None:

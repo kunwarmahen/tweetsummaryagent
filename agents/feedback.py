@@ -30,6 +30,8 @@ _EXAMPLES_PER_SIDE = 5    # liked / disliked tweets shown to the scoring model
 _EXAMPLE_CHARS = 160
 _BIAS_SCALE = 2.0         # bias = scale * net / (votes + 2)   (the +2 damps one-off votes)
 _BIAS_MAX = 1.5           # never move a 0-10 score by more than this
+_BM_STEP, _BM_MAX = 0.2, 0.6   # bookmarks: +0.2 per bookmark of an account past the first, up to +0.6
+_BM_MIN_WORTH = 5.0       # a bookmark the ranking found low-value says little about your taste
 
 
 @dataclass
@@ -106,6 +108,30 @@ def verdicts(tweet_ids: list[str]) -> dict[str, int]:
     return {r.tweet_id: r.verdict for r in rows}
 
 
+def bookmark_signal() -> tuple[dict[str, float], list[tuple[str, str]]]:
+    """What your X bookmarks say about your taste: a small boost for accounts you bookmark
+    repeatedly, and the posts you marked read as liked examples (newest first).
+
+    Dropped bookmarks and ones ranked low-value don't count. Fails open to nothing.
+    """
+    from sqlmodel import func
+
+    from db.models import Bookmark
+
+    try:
+        with get_session() as s:
+            keep = (Bookmark.state != "dropped") & (Bookmark.worth.is_(None) | (Bookmark.worth >= _BM_MIN_WORTH))
+            counts = s.exec(select(func.lower(Bookmark.handle), func.count(Bookmark.id))
+                            .where(keep).group_by(func.lower(Bookmark.handle))).all()
+            read = s.exec(select(Bookmark.handle, Bookmark.text).where(Bookmark.state == "read")
+                          .order_by(Bookmark.done_at.desc()).limit(_EXAMPLES_PER_SIDE)).all()
+    except Exception:
+        logger.exception("Could not load bookmarks for the radar; scoring without them")
+        return {}, []
+    bias = {h: min(_BM_MAX, _BM_STEP * (n - 1)) for h, n in counts if h and n >= 2}
+    return bias, [(h, t) for h, t in read if t]
+
+
 def load_profile(days: int = WINDOW_DAYS) -> FeedbackProfile:
     """Build the scoring profile from recent votes. Fails open to an empty profile."""
     try:
@@ -127,6 +153,14 @@ def load_profile(days: int = WINDOW_DAYS) -> FeedbackProfile:
             up_down = tally.setdefault(r.handle.lower(), [0, 0])
             up_down[0 if r.verdict > 0 else 1] += 1
     prof.account_bias = {h: _bias(u, d) for h, (u, d) in tally.items() if u != d}
+    bm_bias, bm_read = bookmark_signal()
+    for h, b in bm_bias.items():
+        prof.account_bias[h] = max(-_BIAS_MAX, min(_BIAS_MAX, prof.account_bias.get(h, 0.0) + b))
+    for ex in bm_read:      # read bookmarks fill any free liked-example slots
+        if len(prof.liked) >= _EXAMPLES_PER_SIDE:
+            break
+        if ex not in prof.liked:
+            prof.liked.append(ex)
     return prof
 
 

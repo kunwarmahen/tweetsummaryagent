@@ -56,9 +56,11 @@ _MIGRATIONS = {
         "bookmark_drip_hour": "INTEGER DEFAULT 7",
         "bookmark_drip_minute": "INTEGER DEFAULT 30",
         "bookmark_drip_count": "INTEGER DEFAULT 3",
+        "bookmark_unbookmark_on_x": "BOOLEAN DEFAULT 0",
     },
     "bookmarks": {
         "worth": "FLOAT",
+        "removed_on_x": "BOOLEAN DEFAULT 0",
     },
     "account_settings": {
         "important": "BOOLEAN DEFAULT 0",

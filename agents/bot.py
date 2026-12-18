@@ -42,7 +42,7 @@ _SNIPPET = 220
 HELP = (
     "📡 <b>Radar bot</b>\n"
     "/more — next-best tweets that didn't make the last digest (add a number, e.g. /more 8)\n"
-    "/search words — search your saved tweets (add @handle to narrow to one account)\n"
+    "/search words — search your saved tweets and bookmarks (add @handle to narrow to one account)\n"
     "/who name — an account's recent tweets and how you've rated it (part of a name is fine; "
     "or reply to a pick with /who)\n"
     "/ask question — answered from your saved tweets, with sources (e.g. /ask what's new with Nvidia this week)\n"
@@ -180,13 +180,24 @@ def cmd_search(token: str, chat_id: str, arg: str) -> None:
     if not arg.strip():
         telegram.send_message(token, chat_id, "Usage: /search nvidia export  (or /search @handle words)")
         return
+    from agents import bookmarks
+
     rows = search(arg)
-    if not rows:
-        telegram.send_message(token, chat_id, f"No saved tweets match <b>{_esc(arg)}</b>.")
+    try:
+        saved = bookmarks.search(arg)
+    except Exception:
+        logger.exception("Bookmark search failed")
+        saved = []
+    if not rows and not saved:
+        telegram.send_message(token, chat_id, f"No saved tweets or bookmarks match <b>{_esc(arg)}</b>.")
         return
     tz = _tz()
     blocks = [_line(r.handle, r.text, r.url, _when(r.created_at, tz)) for r in rows]
-    _send_long(token, chat_id, f"🔍 <b>{_esc(arg)}</b> — {len(rows)} newest matches", blocks)
+    if saved:
+        blocks.append("🔖 <b>In your bookmarks</b>")
+        blocks += [_line(b.handle, b.tldr or b.text, b.url, _when(b.posted_at, tz)) for b in saved]
+    head = f"🔍 <b>{_esc(arg)}</b> — {len(rows)} newest matches" + (f", {len(saved)} bookmarks" if saved else "")
+    _send_long(token, chat_id, head, blocks)
 
 
 def _norm(s: str) -> str:
@@ -388,7 +399,8 @@ def _md_to_html(md: str) -> str:
 
 
 def _format_answer(res: dict, question: str) -> str:
-    text = f"💬 <b>{_esc(question)}</b>\n<i>from your saved tweets, last {res['days']} day(s)</i>\n\n"
+    text = (f"💬 <b>{_esc(question)}</b>\n<i>from your saved tweets (last {res['days']} day(s)) "
+            "and your bookmarks 🔖</i>\n\n")
     text += _md_to_html(res["answer"])
     if res["sources"]:
         hits = res.get("hits") or res["sources"]
@@ -396,7 +408,7 @@ def _format_answer(res: dict, question: str) -> str:
         for r in res["sources"][:8]:
             n = hits.index(r) + 1 if r in hits else "?"
             who = f'<a href="{_esc(r.url)}">@{_esc(r.handle)}</a>' if r.url else f"@{_esc(r.handle)}"
-            lines.append(f"[{n}] {who}")
+            lines.append(f"[{n}] {who}" + (" 🔖" if getattr(r, "bookmark", False) else ""))
         text += "\n\n<b>Sources</b>\n" + "\n".join(lines)
     return text
 

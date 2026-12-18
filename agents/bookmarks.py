@@ -14,6 +14,7 @@ Nothing is changed on X: read / dropped / snoozed state lives only in the `bookm
 from __future__ import annotations
 
 import html
+import json
 import logging
 import random
 import threading
@@ -247,6 +248,80 @@ def expand(page, b: Bookmark) -> None:
     b.thread_text = "\n\n".join(p.text for p in parts if p.text)
     b.thread_parts = 1 + len(parts)
     b.expanded = True
+
+
+# ---------------------------------------------------------------- removing from X (opt-in)
+_UNBOOKMARK_MAX = 15          # per morning run, to stay gentle
+_UNDO_GRACE_HOURS = 1         # a Read/Drop younger than this may still be undone in Telegram
+
+# The bookmark button of the post itself (not a reply or the post it replies to). Its label ends
+# in "Bookmarked" while bookmarked ("127 Bookmarks. Bookmarked") and in "Bookmark" otherwise.
+_BOOKMARK_BTN_JS = """
+(tid) => {
+  const posts = Array.from(document.querySelectorAll('article'))
+    .filter(a => !a.parentElement.closest('article'));
+  const re = new RegExp('/status/' + tid + '(/|$)');
+  const focal = posts.find(a => Array.from(a.querySelectorAll('a[href*="/status/"]'))
+    .some(l => re.test(l.getAttribute('href') || '') && !l.closest('[data-slot="embedded-tweet-frame"]')));
+  if (!focal) return null;
+  return Array.from(focal.querySelectorAll('button[aria-label], [role="button"][aria-label]'))
+    .find(b => /bookmark(ed)?$/i.test((b.getAttribute('aria-label') || '').trim())
+               && !b.closest('[data-slot="embedded-tweet-frame"]')) || null;
+}
+"""
+
+
+def _bookmark_state(page, tweet_id: str) -> str | None:
+    """'on' (bookmarked), 'off', or None if the post or its button isn't there."""
+    label = page.evaluate(f"(tid) => {{ const b = ({_BOOKMARK_BTN_JS})(tid); "
+                          "return b ? b.getAttribute('aria-label') : null; }", tweet_id)
+    if label is None:
+        return None
+    return "on" if label.strip().lower().endswith("bookmarked") else "off"
+
+
+def unbookmark(page, b: Bookmark) -> bool:
+    """Remove one bookmark on X. True once X shows it as not bookmarked (or it already wasn't)."""
+    from agents import selectors
+
+    page.goto(b.url, wait_until="domcontentloaded", timeout=30_000)
+    page.wait_for_selector(selectors.TWEET, timeout=15_000)
+    page.wait_for_timeout(1500)
+    state = _bookmark_state(page, b.tweet_id)
+    if state != "on":
+        return state == "off"
+    btn = page.evaluate_handle(f"({_BOOKMARK_BTN_JS})", b.tweet_id).as_element()
+    if btn is None:
+        return False
+    btn.click()
+    page.wait_for_timeout(2000)
+    return _bookmark_state(page, b.tweet_id) == "off"
+
+
+def unbookmark_done(page, now: datetime | None = None) -> int:
+    """Remove from X the bookmarks you marked Read or Drop (oldest first, a few per run)."""
+    now = now or utcnow()
+    with get_session() as s:
+        rows = list(s.exec(select(Bookmark).where(Bookmark.state.in_(("read", "dropped")),
+                                                  Bookmark.removed_on_x == False,  # noqa: E712
+                                                  Bookmark.done_at <= now - timedelta(hours=_UNDO_GRACE_HOURS),
+                                                  Bookmark.url.is_not(None))
+                           .order_by(Bookmark.done_at).limit(_UNBOOKMARK_MAX)).all())
+    removed = 0
+    for b in rows:
+        try:
+            ok = unbookmark(page, b)
+        except Exception as e:
+            logger.warning("Couldn't un-bookmark %s: %s", b.url, e)
+            ok = False
+        if ok:
+            b.removed_on_x = True
+            _save(b)
+            removed += 1
+        page.wait_for_timeout(random.randint(2000, 4000))
+    if rows:
+        logger.info("Removed %d/%d read or dropped bookmarks from X", removed, len(rows))
+    return removed
 
 
 # ---------------------------------------------------------------- choosing
@@ -522,7 +597,8 @@ def run_drip(count: int | None = None, refresh: bool = True, lock_wait: float | 
     from pipeline import locks
 
     token, chat_id = env.telegram_bot_token, env.telegram_chat_id
-    out = {"sent": 0, "added": 0, "pruned": 0, "refreshed": False, "waiting": 0, "reason": ""}
+    out = {"sent": 0, "added": 0, "pruned": 0, "removed": 0, "refreshed": False, "waiting": 0,
+           "reason": ""}
     if not dry_run and not (token and chat_id):
         out["reason"] = "Telegram isn't configured"
         logger.warning("Bookmark drip skipped: %s", out["reason"])
@@ -534,6 +610,7 @@ def run_drip(count: int | None = None, refresh: bool = True, lock_wait: float | 
         with get_session() as s:
             cfg = get_settings(s)
             n, model = max(1, count or cfg.bookmark_drip_count), cfg.ollama_model
+            remove_done = cfg.bookmark_unbookmark_on_x
         if lock_wait is None:
             lock_wait = locks.COLLECT_LOCK_WAIT_SECONDS
         got_lock = True
@@ -541,7 +618,7 @@ def run_drip(count: int | None = None, refresh: bool = True, lock_wait: float | 
             got_lock = locks.acquire("Bookmarks", lock_wait)
             if got_lock:
                 try:
-                    _refresh(out)
+                    _refresh(out, remove_done)
                 except Exception as e:
                     logger.exception("Couldn't reach X for bookmarks; using the saved pile")
                     out["reason"] = f"couldn't reach X ({e})"[:200]
@@ -589,12 +666,14 @@ def _browser():
         yield context.new_page()
 
 
-def _refresh(out: dict) -> None:
+def _refresh(out: dict, remove_done: bool = False) -> None:
     with get_session() as s:
         known = set(s.exec(select(Bookmark.tweet_id)).all())
     with _browser() as page:
         out["added"] = save_new(scrape(page, known))
-    out["refreshed"] = True
+        out["refreshed"] = True
+        if remove_done:
+            out["removed"] = unbookmark_done(page)
 
 
 def _pick_and_expand(n: int) -> list[Bookmark]:
@@ -640,3 +719,247 @@ def _send(picks, out, token, chat_id, morning, refresh, dry_run) -> None:
             b.state, b.shown_at = "shown", now
             _save(b)
             out["sent"] += 1
+
+
+# ---------------------------------------------------------------- the web page (/bookmarks)
+TABS = {"waiting": WAITING, "read": ("read",), "dropped": ("dropped",), "archived": ("archived",)}
+PAGE_SIZE = 50
+
+
+def counts() -> dict[str, int]:
+    """Bookmarks per page tab, plus 'shown' (sent, awaiting a tap) and 'later' (snoozed)."""
+    with get_session() as s:
+        by_state = dict(s.exec(select(Bookmark.state, func.count(Bookmark.id)).group_by(Bookmark.state)).all())
+    out = {tab: sum(by_state.get(st, 0) for st in states) for tab, states in TABS.items()}
+    out.update(shown=by_state.get("shown", 0), later=by_state.get("later", 0),
+               total=sum(by_state.values()))
+    return out
+
+
+def _text_cond(q: str):
+    """Every word must appear (in the post, its thread, TL;DR or link card); '@handle' narrows."""
+    from sqlalchemy import true
+
+    cond = true()
+    for tok in q.split():
+        if tok.startswith("@") and len(tok) > 1:
+            cond = cond & (func.lower(Bookmark.handle) == tok[1:].lower())
+        else:
+            cond = cond & (Bookmark.text.contains(tok, autoescape=True)
+                           | Bookmark.thread_text.contains(tok, autoescape=True)
+                           | Bookmark.tldr.contains(tok, autoescape=True)
+                           | Bookmark.card.contains(tok, autoescape=True)
+                           | Bookmark.quote_text.contains(tok, autoescape=True))
+    return cond
+
+
+def search(q: str, limit: int = 5) -> list[Bookmark]:
+    """Bookmarks matching a /search query (any state but dropped), best-ranked first."""
+    if not q.strip():
+        return []
+    with get_session() as s:
+        return list(s.exec(select(Bookmark).where(Bookmark.state != "dropped", _text_cond(q))
+                           .order_by(Bookmark.worth.is_(None), Bookmark.worth.desc(), Bookmark.id.desc())
+                           .limit(limit)).all())
+
+
+def listing(tab: str = "waiting", q: str = "", page: int = 1) -> tuple[list[Bookmark], int]:
+    """One page of a tab, in drip order (best-ranked first), with an optional text/@handle
+    search. Returns (rows, total matching)."""
+    cond = Bookmark.state.in_(TABS.get(tab, WAITING)) & _text_cond(q)
+    order = ((Bookmark.worth.is_(None), Bookmark.worth.desc(), Bookmark.id.desc()) if tab == "waiting"
+             else (Bookmark.done_at.desc(), Bookmark.id.desc()))
+    page = max(1, page)
+    with get_session() as s:
+        total = s.exec(select(func.count(Bookmark.id)).where(cond)).one()
+        rows = list(s.exec(select(Bookmark).where(cond).order_by(*order)
+                           .offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE)).all())
+    return rows, total
+
+
+def set_state(tweet_id: str, state: str, now: datetime | None = None) -> bool:
+    """From the page: 'new' restores (back in the pile, snoozes reset), or read/dropped/archived."""
+    if state not in ("new", "read", "dropped", "archived"):
+        return False
+    with get_session() as s:
+        b = s.exec(select(Bookmark).where(Bookmark.tweet_id == tweet_id)).first()
+        if b is None:
+            return False
+        b.state, b.due_at = state, None
+        b.done_at = None if state == "new" else (now or utcnow())
+        if state == "new":
+            b.snoozes = 0
+        s.add(b)
+        s.commit()
+    return True
+
+
+def set_worth(tweet_id: str, worth: float) -> bool:
+    with get_session() as s:
+        b = s.exec(select(Bookmark).where(Bookmark.tweet_id == tweet_id)).first()
+        if b is None:
+            return False
+        b.worth = max(0.0, min(10.0, float(worth)))
+        s.add(b)
+        s.commit()
+    return True
+
+
+def send_one(tweet_id: str) -> bool:
+    """Send one particular bookmark to Telegram now (TL;DR included; no browser, so a thread
+    that was never opened goes without its later parts). Restores it if it was done."""
+    from agents import telegram
+    from config import settings as env
+
+    token, chat_id = env.telegram_bot_token, env.telegram_chat_id
+    if not (token and chat_id):
+        return False
+    with get_session() as s:
+        b = s.exec(select(Bookmark).where(Bookmark.tweet_id == tweet_id)).first()
+        model = get_settings(s).ollama_model
+        if b is not None:
+            s.expunge(b)
+    if b is None:
+        return False
+    enrich(b, model)
+    if not telegram.send_message(token, chat_id, format_pick(b), reply_markup=keyboard(b.tweet_id, b.url)):
+        return False
+    b.state, b.shown_at, b.due_at, b.done_at = "shown", utcnow(), None, None
+    _save(b)
+    return True
+
+
+# ---------------------------------------------------------------- the weekly brief
+_BRIEF_NEW_MAX = 15       # this week's new saves
+_BRIEF_TOTAL = 24         # topped up with the best of the waiting pile
+_BULK_IMPORT = 50         # more "new this week" than this = the first import, not real saves
+
+_BRIEF_SYSTEM = (
+    "You write a weekly brief of posts a reader saved on X. Group the numbered posts into 3-6 "
+    "themes. For each theme: a short title, and 2-3 sentences on what these posts say TOGETHER "
+    "(the shared idea, where they disagree, the concrete specifics). Each post goes in at most "
+    "one theme; leave out posts that fit nowhere. Never add facts that aren't in the posts. "
+    'Respond ONLY with JSON: {"themes":[{"title":"...","summary":"...","posts":[0,3]}]}'
+)
+
+
+def _brief_items(now: datetime) -> tuple[list[Bookmark], int]:
+    """(posts for the brief, how many were saved this week). The week's new saves come first,
+    then the best-ranked waiting ones."""
+    week = now - timedelta(days=7)
+    with get_session() as s:
+        new = list(s.exec(select(Bookmark).where(Bookmark.first_seen >= week, Bookmark.state != "dropped")
+                          .order_by(Bookmark.id.desc())).all())
+        if len(new) > _BULK_IMPORT:
+            new = []          # the week of the first import: every bookmark looks "new"
+        new = new[:_BRIEF_NEW_MAX]
+        seen = {b.id for b in new}
+        best = s.exec(select(Bookmark).where(Bookmark.state.in_(WAITING), Bookmark.worth.is_not(None))
+                      .order_by(Bookmark.worth.desc(), Bookmark.id.desc()).limit(_BRIEF_TOTAL)).all()
+    items = new + [b for b in best if b.id not in seen]
+    return items[:_BRIEF_TOTAL], len(new)
+
+
+def _week_stats(now: datetime) -> dict:
+    week = now - timedelta(days=7)
+    with get_session() as s:
+        done = dict(s.exec(select(Bookmark.state, func.count(Bookmark.id))
+                           .where(Bookmark.done_at >= week).group_by(Bookmark.state)).all())
+        snoozed = s.exec(select(func.count(Bookmark.id)).where(Bookmark.state == "later")).one()
+    return {"read": done.get("read", 0), "dropped": done.get("dropped", 0), "snoozed": snoozed,
+            "waiting": waiting_count()}
+
+
+def weekly_brief(now: datetime | None = None, send: bool = True) -> dict | None:
+    """Group this week's saves (and the best of the pile) into themes; store it and send it."""
+    from db.models import BookmarkBrief
+
+    now = now or utcnow()
+    items, n_new = _brief_items(now)
+    if not items:
+        return None
+    with get_session() as s:
+        model = get_settings(s).ollama_model
+    lines = [f"[{i}] @{b.handle}: {(b.tldr or '')} {_brief(b)}"[:600] for i, b in enumerate(items)]
+    data = _chat_json(model, _BRIEF_SYSTEM, "Saved posts:\n" + "\n".join(lines), temperature=0.3)
+    themes = []
+    used: set[int] = set()
+    for t in (data.get("themes", []) if isinstance(data, dict) else []):
+        if not isinstance(t, dict):
+            continue
+        idx = []
+        for i in t.get("posts") or []:
+            try:
+                i = int(i)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= i < len(items) and i not in used:
+                used.add(i)
+                idx.append(i)
+        if idx:
+            themes.append({"title": str(t.get("title", "")).strip() or "Theme",
+                           "summary": str(t.get("summary", "")).strip(),
+                           "posts": [{"tweet_id": items[i].tweet_id, "handle": items[i].handle,
+                                      "url": items[i].url,
+                                      "line": (items[i].tldr or items[i].text or "").replace("\n", " ")[:160]}
+                                     for i in idx]})
+    if not themes:
+        logger.warning("Weekly brief: the model returned no usable themes")
+        return None
+    brief = {"week_ending": now.date().isoformat(), "new_saves": n_new, "stats": _week_stats(now),
+             "themes": themes}
+    with get_session() as s:
+        s.add(BookmarkBrief(created_at=now, data=json.dumps(brief)))
+        s.commit()
+    if send:
+        _send_brief(brief)
+    return brief
+
+
+def latest_brief() -> dict | None:
+    from db.models import BookmarkBrief
+
+    with get_session() as s:
+        row = s.exec(select(BookmarkBrief).order_by(BookmarkBrief.id.desc())).first()
+    if row is None:
+        return None
+    data = json.loads(row.data or "{}")
+    data["created_at"] = row.created_at
+    return data
+
+
+def format_brief(brief: dict) -> list[str]:
+    """Telegram messages: a stats header, then one block per theme (packed under the limit)."""
+    from agents import telegram
+
+    st = brief["stats"]
+    head = (f"🗂 <b>Your week in bookmarks</b>\n"
+            f"Read {st['read']} · dropped {st['dropped']} · {st['snoozed']} snoozed · "
+            f"{st['waiting']} waiting")
+    if brief.get("new_saves"):
+        head += f" · {brief['new_saves']} saved this week"
+    blocks = []
+    for t in brief["themes"]:
+        posts = "\n".join(f'• <a href="{_esc(p["url"])}">@{_esc(p["handle"])}</a> {_esc(p["line"])}'
+                          if p.get("url") else f'• @{_esc(p["handle"])} {_esc(p["line"])}'
+                          for p in t["posts"])
+        blocks.append(f"<b>{_esc(t['title'])}</b>\n{_esc(t['summary'])}\n{posts}")
+    msgs, cur = [], head
+    for b in blocks:
+        if len(cur) + len(b) + 2 > telegram._MAX_LEN:
+            msgs.append(cur)
+            cur = b
+        else:
+            cur += "\n\n" + b
+    msgs.append(cur)
+    return msgs
+
+
+def _send_brief(brief: dict) -> None:
+    from agents import telegram
+    from config import settings as env
+
+    if not (env.telegram_bot_token and env.telegram_chat_id):
+        return
+    for i, m in enumerate(format_brief(brief)):
+        telegram.send_message(env.telegram_bot_token, env.telegram_chat_id, m, silent=i > 0)

@@ -504,6 +504,7 @@ def save_settings(
     bookmark_drip_hour: int = Form(7),
     bookmark_drip_minute: int = Form(30),
     bookmark_drip_count: int = Form(3),
+    bookmark_unbookmark_on_x: str = Form(None),
 ):
     with get_session() as s:
         cfg = get_settings(s)
@@ -536,12 +537,71 @@ def save_settings(
         cfg.bookmark_drip_hour = max(0, min(23, bookmark_drip_hour))
         cfg.bookmark_drip_minute = max(0, min(59, bookmark_drip_minute))
         cfg.bookmark_drip_count = max(1, min(10, bookmark_drip_count))
+        cfg.bookmark_unbookmark_on_x = bookmark_unbookmark_on_x is not None
         cfg.updated_at = utcnow()
         s.add(cfg)
         s.commit()
     import scheduler
     scheduler.reschedule()   # apply schedule changes live
     return RedirectResponse("/settings", status_code=303)
+
+
+# ---------------------------------------------------------------- Bookmarks
+def _back(back: str) -> RedirectResponse:
+    # only ever redirect within this page
+    return RedirectResponse(back if back.startswith("/bookmarks") else "/bookmarks", status_code=303)
+
+
+@router.get("/bookmarks", response_class=HTMLResponse)
+def bookmarks_page(request: Request, tab: str = "waiting", q: str = "", page: int = 1, msg: str = ""):
+    from agents import bookmarks as bm
+
+    tab = tab if tab in bm.TABS else "waiting"
+    rows, total = bm.listing(tab, q, page)
+    with get_session() as s:
+        cfg = get_settings(s)
+    return templates.TemplateResponse(request, "bookmarks.html", {
+        "active": "bookmarks", "tab": tab, "q": q, "page": max(1, page), "rows": rows, "total": total,
+        "pages": max(1, -(-total // bm.PAGE_SIZE)), "counts": bm.counts(), "cfg": cfg, "msg": msg,
+        "brief": bm.latest_brief(), "minutes": bm.read_minutes, "back": str(request.url.path) +
+        (f"?{request.url.query}" if request.url.query else ""),
+    })
+
+
+@router.post("/bookmarks/{tweet_id}/state")
+def bookmark_state(tweet_id: str, state: str = Form(...), back: str = Form("/bookmarks")):
+    from agents import bookmarks as bm
+    bm.set_state(tweet_id, state)
+    return _back(back)
+
+
+@router.post("/bookmarks/{tweet_id}/worth")
+def bookmark_worth(tweet_id: str, worth: float = Form(...), back: str = Form("/bookmarks")):
+    from agents import bookmarks as bm
+    bm.set_worth(tweet_id, worth)
+    return _back(back)
+
+
+@router.post("/bookmarks/{tweet_id}/send")
+def bookmark_send(tweet_id: str, background_tasks: BackgroundTasks, back: str = Form("/bookmarks")):
+    from agents import bookmarks as bm
+    background_tasks.add_task(bm.send_one, tweet_id)
+    sep = "&" if "?" in back else "?"
+    return _back(f"{back}{sep}msg=sent")
+
+
+@router.post("/bookmarks/drip")
+def bookmark_drip(background_tasks: BackgroundTasks):
+    from agents import bookmarks as bm
+    background_tasks.add_task(bm.run_drip, morning=False)
+    return _back("/bookmarks?msg=drip")
+
+
+@router.post("/bookmarks/brief")
+def bookmark_brief(background_tasks: BackgroundTasks):
+    from agents import bookmarks as bm
+    background_tasks.add_task(bm.weekly_brief)
+    return _back("/bookmarks?msg=brief")
 
 
 # ---------------------------------------------------------------- Runs

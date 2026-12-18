@@ -239,3 +239,150 @@ def test_chat_json_sizes_for_dense_text_and_retries_a_cut_off_reply(monkeypatch)
     assert bookmarks._window("x" * 8886) == 8192          # ~2 chars/token, not 4
     assert bookmarks._chat_json("m", "s" * 1400, "p" * 7486) == {"scores": []}
     assert calls == [8192, 16384]
+
+
+# ---------------------------------------------------------------- page, brief, X removal, signals
+def test_page_queries_and_actions(db):
+    _seed(4)
+    _set(db, **{"1": 8.0, "2": 2.0})
+    bookmarks.set_state("3", "read", now=NOW)
+    bookmarks.set_state("4", "archived", now=NOW)
+    c = bookmarks.counts()
+    assert (c["waiting"], c["read"], c["archived"], c["total"]) == (2, 1, 1, 4)
+    rows, total = bookmarks.listing("waiting")
+    assert [b.tweet_id for b in rows] == ["1", "2"] and total == 2
+    assert bookmarks.set_state("4", "new") and _rows(db)["4"].done_at is None
+    assert bookmarks.set_worth("4", 42) and _rows(db)["4"].worth == 10.0
+    assert not bookmarks.set_state("4", "bogus") and not bookmarks.set_worth("nope", 1)
+
+
+def test_search_matches_text_thread_and_handle_but_not_dropped(db):
+    bookmarks.save_new([_tweet(1, "alice", "HBM supply"), _tweet(2, "bob", "nothing"),
+                        _tweet(3, "alice", "HBM again")])
+    with Session(db) as s:
+        b = s.exec(select(Bookmark).where(Bookmark.tweet_id == "2")).one()
+        b.thread_text = "part two on hbm"
+        s.add(b)
+        s.commit()
+    bookmarks.set_state("3", "dropped")
+    assert {b.tweet_id for b in bookmarks.search("hbm")} == {"1", "2"}
+    assert [b.tweet_id for b in bookmarks.search("@alice hbm")] == ["1"]
+    assert bookmarks.search("  ") == []
+
+
+def test_routes_render_and_act(db, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from web import routes
+    monkeypatch.setattr(routes, "get_session", lambda: Session(db))
+    monkeypatch.setattr(routes, "_display_tz", lambda: __import__("zoneinfo").ZoneInfo("UTC"))
+    app = FastAPI()
+    app.include_router(routes.router)
+    client = TestClient(app)
+    _seed(2)
+    page = client.get("/bookmarks")
+    assert page.status_code == 200 and "Waiting · 2" in page.text and "@alice" in page.text
+    r = client.post("/bookmarks/1/state", data={"state": "read", "back": "/bookmarks?tab=waiting"},
+                    follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/bookmarks?tab=waiting"
+    assert _rows(db)["1"].state == "read"
+    r = client.post("/bookmarks/2/state", data={"state": "read", "back": "https://evil.example"},
+                    follow_redirects=False)
+    assert r.headers["location"] == "/bookmarks"            # never redirects off the page
+    assert "Restore" in client.get("/bookmarks?tab=read").text
+
+
+class FakePage:
+    """Just enough of a Playwright page for unbookmark(): a bookmark button that flips on click."""
+    def __init__(self, labels):
+        self.labels = labels            # tweet_id -> aria-label, or missing = post not found
+        self.current = None
+        self.clicked = []
+
+    def goto(self, url, **k):
+        self.current = url.rsplit("/", 1)[-1]
+
+    def wait_for_selector(self, *a, **k):
+        pass
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def evaluate(self, js, tid):
+        return self.labels.get(tid)
+
+    def evaluate_handle(self, js, tid):
+        page = self
+
+        class Btn:
+            def as_element(self):
+                return self
+
+            def click(self):
+                page.clicked.append(tid)
+                if page.labels.get(tid, "").endswith("Bookmarked"):
+                    page.labels[tid] = page.labels[tid][:-len("Bookmarked")] + "Bookmark"
+        return Btn()
+
+
+def test_unbookmark_done_clicks_only_bookmarked_done_posts(db):
+    _seed(4)
+    for tid, st in (("1", "read"), ("2", "dropped"), ("3", "read")):
+        bookmarks.set_state(tid, st, now=NOW - timedelta(hours=3))
+    bookmarks.set_state("4", "read", now=NOW)                      # too fresh: Undo still possible
+    page = FakePage({"1": "127 Bookmarks. Bookmarked", "2": "Bookmark", "4": "Bookmarked"})
+    assert bookmarks.unbookmark_done(page, now=NOW) == 2          # #3's post wasn't found
+    r = _rows(db)
+    assert page.clicked == ["1"]                                   # #2 already wasn't bookmarked
+    assert r["1"].removed_on_x and r["2"].removed_on_x and not r["3"].removed_on_x
+    assert not r["4"].removed_on_x
+    assert bookmarks.unbookmark_done(page, now=NOW) == 0           # #3 retried, still missing
+
+
+def test_weekly_brief_groups_saves_and_sends(db, calls, monkeypatch):
+    from config import settings as env
+
+    monkeypatch.setattr(env, "telegram_bot_token", "tok")
+    monkeypatch.setattr(env, "telegram_chat_id", "42")
+    _seed(3)
+    _set(db, **{"1": 9.0, "2": 7.0, "3": 8.0})
+    bookmarks.set_state("2", "read", now=NOW)
+    seen = []
+
+    def fake_chat(model, system, prompt, temperature=0.2):
+        seen.append(prompt)
+        return {"themes": [{"title": "Chips", "summary": "HBM is tight.", "posts": [0, 1, 1, 99]},
+                           {"title": "Empty", "summary": "x", "posts": []}]}
+    monkeypatch.setattr(bookmarks, "_chat_json", fake_chat)
+    brief = bookmarks.weekly_brief(now=NOW + timedelta(hours=1))
+    assert [t["title"] for t in brief["themes"]] == ["Chips"]
+    assert len(brief["themes"][0]["posts"]) == 2                   # duplicates / bad indices dropped
+    assert brief["stats"]["read"] == 1 and brief["new_saves"] == 3
+    msg = calls[0][1]
+    assert "Your week in bookmarks" in msg and "<b>Chips</b>" in msg and "Read 1" in msg
+    latest = bookmarks.latest_brief()
+    assert latest["themes"][0]["title"] == "Chips" and latest["created_at"] is not None
+
+
+def test_bookmarks_feed_the_radar_profile(db, monkeypatch):
+    from agents import feedback
+
+    monkeypatch.setattr(feedback, "get_session", lambda: Session(db))
+    bookmarks.save_new([_tweet(i, "fan", f"post {i}") for i in range(5, 0, -1)] + [_tweet(9, "once")])
+    _set(db, **{"5": 2.0})                                         # low-value: doesn't count
+    bookmarks.set_state("1", "read", now=NOW)
+    bias, liked = feedback.bookmark_signal()
+    assert bias == {"fan": 0.6} and liked == [("fan", "post 1")]   # 4 count -> capped at +0.6
+
+
+def test_ask_includes_bookmarks_for_wide_questions_only(db, monkeypatch):
+    from agents import ask
+
+    monkeypatch.setattr(ask, "get_session", lambda: Session(db))
+    bookmarks.save_new([_tweet(1, "alice", "deep dive on HBM")])
+    bookmarks.save_new([_tweet(2, "bob", "dropped one")])
+    bookmarks.set_state("2", "dropped")
+    wide = ask._candidates(7, NOW)
+    assert [(c.key, c.bookmark) for c in wide] == [("bm:1", True)]
+    assert ask._candidates(1, NOW) == []

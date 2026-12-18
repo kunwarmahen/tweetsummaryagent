@@ -93,6 +93,8 @@ class AppSettings(SQLModel, table=True):
     bookmark_drip_hour: int = 7
     bookmark_drip_minute: int = 30
     bookmark_drip_count: int = 3
+    # Remove a bookmark on X too once you mark it Read or Drop (done during the morning run).
+    bookmark_unbookmark_on_x: bool = False
 
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -290,6 +292,7 @@ class Bookmark(SQLModel, table=True):
     link_title: Optional[str] = None
     link_site: Optional[str] = None
     worth: Optional[float] = Field(default=None, index=True)   # 0-10 "still worth reading today?"
+    removed_on_x: bool = False           # un-bookmarked on X after Read/Drop (if enabled)
 
     state: str = Field(default="new", index=True)
     snoozes: int = 0
@@ -297,6 +300,15 @@ class Bookmark(SQLModel, table=True):
     first_seen: datetime = Field(default_factory=utcnow)
     shown_at: Optional[datetime] = None
     done_at: Optional[datetime] = None
+
+
+class BookmarkBrief(SQLModel, table=True):
+    """The weekly bookmark brief: themes over this week's saves and the best of the pile (JSON)."""
+    __tablename__ = "bookmark_briefs"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    data: str = "{}"
 
 
 class RawTweet(SQLModel, table=True):
