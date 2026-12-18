@@ -52,6 +52,13 @@ _MIGRATIONS = {
         "telegram_update_offset": "INTEGER DEFAULT 0",
         "instant_alerts": "BOOLEAN DEFAULT 1",
         "instant_alert_threshold": "FLOAT DEFAULT 9.0",
+        "bookmark_drip_enabled": "BOOLEAN DEFAULT 1",
+        "bookmark_drip_hour": "INTEGER DEFAULT 7",
+        "bookmark_drip_minute": "INTEGER DEFAULT 30",
+        "bookmark_drip_count": "INTEGER DEFAULT 3",
+    },
+    "bookmarks": {
+        "worth": "FLOAT",
     },
     "account_settings": {
         "important": "BOOLEAN DEFAULT 0",

@@ -88,6 +88,12 @@ class AppSettings(SQLModel, table=True):
     instant_alerts: bool = True
     instant_alert_threshold: float = 9.0
 
+    # Bookmark drip: each morning, a few of your X bookmarks sent to Telegram with a TL;DR.
+    bookmark_drip_enabled: bool = True
+    bookmark_drip_hour: int = 7
+    bookmark_drip_minute: int = 30
+    bookmark_drip_count: int = 3
+
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -252,6 +258,45 @@ class PickFeedback(SQLModel, table=True):
     source: str = "web"                   # 'telegram' | 'web'
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class Bookmark(SQLModel, table=True):
+    """One of your X bookmarks, and where it stands in the morning drip.
+
+    Rows are inserted oldest-first within each scrape, so a higher id is a more recent bookmark.
+    state: new (never sent) -> shown (sent, waiting for a tap) -> read | dropped | later
+    (snoozed until due_at) | archived (snoozed too often). A 'shown' one you never tap goes back
+    to 'later' without counting as a snooze.
+    """
+    __tablename__ = "bookmarks"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    tweet_id: str = Field(index=True, unique=True)
+    handle: str = Field(default="", index=True)
+    author_name: Optional[str] = None
+    text: str = ""
+    url: Optional[str] = None
+    posted_at: Optional[datetime] = None
+    quote_text: Optional[str] = None
+    quote_author: Optional[str] = None
+    links: Optional[str] = None          # space-separated outbound links
+    card: Optional[str] = None
+    truncated: bool = False
+    # Filled when the post's own page is opened: the author's thread continuations.
+    expanded: bool = False
+    thread_text: str = ""
+    thread_parts: int = 1
+    tldr: Optional[str] = None
+    link_title: Optional[str] = None
+    link_site: Optional[str] = None
+    worth: Optional[float] = Field(default=None, index=True)   # 0-10 "still worth reading today?"
+
+    state: str = Field(default="new", index=True)
+    snoozes: int = 0
+    due_at: Optional[datetime] = None
+    first_seen: datetime = Field(default_factory=utcnow)
+    shown_at: Optional[datetime] = None
+    done_at: Optional[datetime] = None
 
 
 class RawTweet(SQLModel, table=True):

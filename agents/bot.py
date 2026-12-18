@@ -11,6 +11,7 @@ Commands:
                    work ('semi' finds @SemiAnalysis_); several matches come back as buttons;
                    bare /who offers buttons for your key accounts; replying /who to a pick
                    looks up that pick's author
+  /bookmarks [n]   the next bookmark(s) from your saved pile, with a TL;DR
   /help            this list
 """
 from __future__ import annotations
@@ -46,6 +47,7 @@ HELP = (
     "or reply to a pick with /who)\n"
     "/ask question — answered from your saved tweets, with sources (e.g. /ask what's new with Nvidia this week)\n"
     "/accounts — which followed accounts never make your digest, and which deserve VIP\n"
+    "/bookmarks — the next bookmark from your pile, with a TL;DR (add a number for more, up to 5)\n"
     "Tap 👍/👎 under any pick to teach the radar your taste."
 )
 
@@ -425,13 +427,32 @@ def cmd_ask(token: str, chat_id: str, arg: str) -> None:
     threading.Thread(target=work, name="bot-ask", daemon=True).start()
 
 
+def cmd_bookmarks(token: str, chat_id: str, arg: str) -> None:
+    """One more (or n more) from the bookmark pile, now. Doesn't check X for new bookmarks; opens
+    the post pages only if no collect is running. The model takes a while, so it runs off-thread."""
+    from agents import bookmarks
+
+    n = max(1, min(int(arg) if arg.strip().isdigit() else 1, 5))
+    telegram.send_message(token, chat_id, "🔖 Getting your next bookmark…", silent=True)
+
+    def work():
+        try:
+            res = bookmarks.run_drip(count=n, refresh=False, lock_wait=0, morning=False)
+            if not res["sent"]:
+                telegram.send_message(token, chat_id, f"Nothing sent: {_esc(res['reason'] or 'no bookmarks waiting')}.")
+        except Exception as e:
+            logger.exception("/bookmarks failed")
+            telegram.send_message(token, chat_id, f"Sorry, that failed: {_esc(str(e))[:200]}")
+    threading.Thread(target=work, name="bot-bookmarks", daemon=True).start()
+
+
 def cmd_accounts(token: str, chat_id: str, arg: str) -> None:
     from agents import accounts_report
     for text, kb in accounts_report.messages(accounts_report.build()):
         telegram.send_message(token, chat_id, text, reply_markup=kb, silent=kb is not None)
 
 
-COMMANDS = {"more": cmd_more, "accounts": cmd_accounts, "ask": cmd_ask, "search": cmd_search, "who": cmd_who,
+COMMANDS = {"more": cmd_more, "accounts": cmd_accounts, "bookmarks": cmd_bookmarks, "ask": cmd_ask, "search": cmd_search, "who": cmd_who,
             "help": lambda tok, chat, arg: telegram.send_message(tok, chat, HELP),
             "start": lambda tok, chat, arg: telegram.send_message(tok, chat, HELP)}
 
@@ -471,7 +492,10 @@ def poll_once(token: str, chat_id: str, timeout: int = LONG_POLL_SECONDS) -> int
     for u in updates:
         try:
             cq = u.get("callback_query")
-            if cq and (cq.get("data") or "").startswith(BUTTON_PREFIXES):
+            if cq and (cq.get("data") or "").startswith("bm:"):
+                from agents import bookmarks
+                bookmarks.handle_press(token, chat_id, cq)
+            elif cq and (cq.get("data") or "").startswith(BUTTON_PREFIXES):
                 handle_button(token, chat_id, cq)
             elif cq:
                 feedback.handle_press(token, chat_id, cq)
@@ -493,6 +517,7 @@ _MENU = [{"command": "more", "description": "Next-best tweets that didn't make t
          {"command": "who", "description": "An account's recent tweets and your votes"},
          {"command": "ask", "description": "Ask a question, answered from your saved tweets"},
          {"command": "accounts", "description": "Who earns their place in your feed"},
+         {"command": "bookmarks", "description": "The next bookmark from your pile, with a TL;DR"},
          {"command": "help", "description": "What this bot can do"}]
 
 

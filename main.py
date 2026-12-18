@@ -278,6 +278,33 @@ def cmd_trends_rebuild(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_bookmarks(args: argparse.Namespace) -> int:
+    import logging
+
+    from agents import bookmarks
+    from db.session import init_db
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    init_db()
+    if args.scrape_only:
+        from playwright.sync_api import sync_playwright
+        from sqlmodel import select
+
+        from agents.browser import browser_session
+        from db.models import Bookmark
+        from db.session import get_session
+
+        with get_session() as s:
+            known = set(s.exec(select(Bookmark.tweet_id)).all())
+        with sync_playwright() as p, browser_session(p, headless=True) as (_, context):
+            added = bookmarks.save_new(bookmarks.scrape(context.new_page(), known))
+        print(f"{added} new bookmarks saved; {bookmarks.waiting_count()} waiting")
+        return 0
+    res = bookmarks.run_drip(count=args.count, dry_run=args.dry_run)
+    print(res)
+    return 0 if res["sent"] or res["reason"] == "no bookmarks waiting" else 1
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import logging
 
@@ -360,6 +387,12 @@ def build_parser() -> argparse.ArgumentParser:
     trends_p.add_argument("--no-themes", action="store_true",
                           help="Only rebuild daily_stats; skip theme embedding (no Ollama needed)")
     trends_p.set_defaults(func=cmd_trends_rebuild)
+
+    bm = sub.add_parser("bookmarks", help="Bookmark drip now: check X, then send the next few to Telegram")
+    bm.add_argument("--count", type=int, default=None, help="How many to send (default: the Settings value)")
+    bm.add_argument("--dry-run", action="store_true", help="Print the messages instead of sending")
+    bm.add_argument("--scrape-only", action="store_true", help="Only import new bookmarks from X")
+    bm.set_defaults(func=cmd_bookmarks)
 
     serve = sub.add_parser("serve", help="Start the web UI + scheduler")
     # Defaults come from APP_HOST/APP_PORT env (so the container/.env can set them without code

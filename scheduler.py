@@ -22,6 +22,7 @@ JOB_ID = "daily_digest"
 JOB_ID_META = "weekly_meta_digest"
 JOB_ID_COLLECT = "collection"
 JOB_ID_PROCESS = "process_draft"
+JOB_ID_BOOKMARKS = "bookmark_drip"
 
 # Random ±wobble (seconds) added to each interval fire so the scrape cadence looks
 # human rather than a robotic on-the-hour beacon (e.g. 08:14, 10:21 instead of 08:00).
@@ -95,6 +96,16 @@ def _process_job() -> None:
     pipeline.refresh_draft_guarded()
 
 
+def _bookmarks_job() -> None:
+    logger.info("Morning bookmark drip firing")
+    try:
+        from agents import bookmarks
+        res = bookmarks.run_drip()
+        logger.info("Bookmark drip: %s", res)
+    except Exception:
+        logger.exception("Bookmark drip failed")
+
+
 def _meta_job() -> None:
     logger.info("Weekly meta-digest firing")
     from agents import analytics
@@ -127,8 +138,10 @@ def reschedule() -> None:
         collect_on, collect_hrs = cfg.collection_enabled, max(1, cfg.collection_interval_hours)
         process_on, process_hrs = cfg.process_enabled, max(1, cfg.process_interval_hours)
         tz = _resolve_tz(cfg.timezone)
+        bm_on, bm_hour, bm_minute = (cfg.bookmark_drip_enabled, cfg.bookmark_drip_hour,
+                                     cfg.bookmark_drip_minute)
 
-    for job_id in (JOB_ID, JOB_ID_META, JOB_ID_COLLECT, JOB_ID_PROCESS):
+    for job_id in (JOB_ID, JOB_ID_META, JOB_ID_COLLECT, JOB_ID_PROCESS, JOB_ID_BOOKMARKS):
         if _scheduler.get_job(job_id):
             _scheduler.remove_job(job_id)
 
@@ -140,6 +153,11 @@ def reschedule() -> None:
         _scheduler.add_job(_process_job, _interval_trigger(process_hrs, tz),
                            id=JOB_ID_PROCESS, replace_existing=True, misfire_grace_time=3600)
         logger.info("Draft refresh scheduled every %d h (anchored, jittered)", process_hrs)
+
+    if bm_on:
+        _scheduler.add_job(_bookmarks_job, CronTrigger(hour=bm_hour, minute=bm_minute, timezone=tz),
+                           id=JOB_ID_BOOKMARKS, replace_existing=True, misfire_grace_time=3600)
+        logger.info("Bookmark drip scheduled at %02d:%02d %s", bm_hour, bm_minute, tz)
 
     if enabled:
         # When collection runs on its own schedule, the evening job just delivers the archive;
@@ -159,7 +177,7 @@ def reschedule() -> None:
 def next_run_times() -> dict[str, datetime | None]:
     """Next scheduled fire (tz-aware) per job id, for display in the UI. Missing/disabled → None."""
     out: dict[str, datetime | None] = {}
-    for jid in (JOB_ID_COLLECT, JOB_ID_PROCESS, JOB_ID):
+    for jid in (JOB_ID_COLLECT, JOB_ID_PROCESS, JOB_ID, JOB_ID_BOOKMARKS):
         job = _scheduler.get_job(jid) if _scheduler else None
         out[jid] = job.next_run_time if job else None
     return out

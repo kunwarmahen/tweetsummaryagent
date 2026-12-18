@@ -500,6 +500,10 @@ def save_settings(
     stitch_threads: str = Form(None),
     instant_alerts: str = Form(None),
     instant_alert_threshold: float = Form(9.0),
+    bookmark_drip_enabled: str = Form(None),
+    bookmark_drip_hour: int = Form(7),
+    bookmark_drip_minute: int = Form(30),
+    bookmark_drip_count: int = Form(3),
 ):
     with get_session() as s:
         cfg = get_settings(s)
@@ -528,6 +532,10 @@ def save_settings(
         cfg.thread_gap_minutes = max(1, thread_gap_minutes)
         cfg.instant_alerts = instant_alerts is not None
         cfg.instant_alert_threshold = max(0.0, min(10.0, instant_alert_threshold))
+        cfg.bookmark_drip_enabled = bookmark_drip_enabled is not None
+        cfg.bookmark_drip_hour = max(0, min(23, bookmark_drip_hour))
+        cfg.bookmark_drip_minute = max(0, min(59, bookmark_drip_minute))
+        cfg.bookmark_drip_count = max(1, min(10, bookmark_drip_count))
         cfg.updated_at = utcnow()
         s.add(cfg)
         s.commit()

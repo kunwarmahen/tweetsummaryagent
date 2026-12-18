@@ -124,6 +124,17 @@
   </div>
 
   <div class="card">
+    <strong>Bookmark drip</strong>
+    <p class="muted" style="margin:6px 0 10px;">Each morning, checks your X bookmarks and sends a few to Telegram with a TL;DR and Read / Later / Drop buttons: your newest unseen one, then the oldest in the pile. Nothing is changed on X. Send <code>/bookmarks</code> to the bot for one more any time.</p>
+    <div class="row">
+      <div><label><input type="checkbox" name="bookmark_drip_enabled" {% if cfg.bookmark_drip_enabled %}checked{% endif %}> Enabled</label></div>
+      <div><label>Hour (0–23)</label><input type="number" name="bookmark_drip_hour" min="0" max="23" value="{{ cfg.bookmark_drip_hour }}"></div>
+      <div><label>Minute</label><input type="number" name="bookmark_drip_minute" min="0" max="59" value="{{ cfg.bookmark_drip_minute }}"></div>
+      <div><label>Bookmarks per morning</label><input type="number" name="bookmark_drip_count" min="1" max="10" value="{{ cfg.bookmark_drip_count }}"></div>
+    </div>
+  </div>
+
+  <div class="card">
     <strong>Clustering</strong>
     <label>Method</label>
     <select name="clustering_method">
