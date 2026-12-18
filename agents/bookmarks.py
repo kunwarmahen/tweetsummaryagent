@@ -4,7 +4,9 @@
     expand        open a bookmark's own page for the whole thread and the full text of long posts
     score_pending rank the pile once: "still worth reading today?" 0-10 (local model, your topics
                   and votes); old low scorers are archived, so the drip serves the best first
+    classify_pending  sort each bookmark by what to do with it: read / try / reference / quick
     choose        today's picks: your newest unseen bookmark, then the best-ranked ones waiting
+                  (references are skipped: they're for /ask and /search, not for reading through)
     write_tldr    one local-model call per pick: what it says and the takeaway
     run_drip      the morning job (and /bookmarks): scrape + expand under the run lock, then send
     handle_press  the ✅ Read / ⏰ Later / 🗑 Drop buttons (and undo)
@@ -47,6 +49,11 @@ _PRUNE_BELOW = 4.0        # ranked under this and older than _PRUNE_AGE_DAYS: ar
 _PRUNE_AGE_DAYS = 30
 
 WAITING = ("new", "later", "shown")
+# What to do with a bookmark. 'reference' ones are kept for lookup and never dripped.
+KINDS = {"read": ("📖", "Deep read"), "try": ("🛠", "To try"),
+         "reference": ("📌", "Reference"), "quick": ("⚡", "Quick")}
+KIND_ALIASES = {"read": "read", "deep": "read", "try": "try", "tool": "try", "tools": "try",
+                "ref": "reference", "reference": "reference", "quick": "quick"}
 _DONE_LABEL = {"read": "✅ Read", "dropped": "🗑 Dropped", "later": "⏰ Snoozed",
                "archived": "📦 Archived (snoozed 3×)"}
 
@@ -137,9 +144,12 @@ def _save(b: Bookmark) -> None:
         s.commit()
 
 
-def waiting_count() -> int:
+def waiting_count(kind: str | None = None) -> int:
+    cond = Bookmark.state.in_(WAITING)
+    if kind:
+        cond = cond & (Bookmark.kind == kind)
     with get_session() as s:
-        return s.exec(select(func.count(Bookmark.id)).where(Bookmark.state.in_(WAITING))).one()
+        return s.exec(select(func.count(Bookmark.id)).where(cond)).one()
 
 
 # ---------------------------------------------------------------- scraping (Playwright, sync)
@@ -325,12 +335,13 @@ def unbookmark_done(page, now: datetime | None = None) -> int:
 
 
 # ---------------------------------------------------------------- choosing
-def choose(n: int, now: datetime | None = None) -> list[Bookmark]:
+def choose(n: int, now: datetime | None = None, kind: str | None = None) -> list[Bookmark]:
     """Today's picks. Untapped picks from earlier go back in the queue first.
 
     With room for two or more, the first is your newest unseen bookmark (it's what you're into
     right now); the rest are the best-ranked waiting ones (snoozed ones once due), newest first
-    among equals and among the not-yet-ranked.
+    among equals and among the not-yet-ranked. References are left out unless `kind` asks for
+    them; a `kind` restricts every pick to that type.
     """
     now = now or utcnow()
     with get_session() as s:
@@ -341,14 +352,16 @@ def choose(n: int, now: datetime | None = None) -> list[Bookmark]:
             s.add(b)
         s.commit()
 
+        of_kind = (Bookmark.kind == kind) if kind else \
+            (Bookmark.kind.is_(None) | (Bookmark.kind != "reference"))
         picks: list[Bookmark] = []
         if n >= 2:
-            newest = s.exec(select(Bookmark).where(Bookmark.state == "new")
+            newest = s.exec(select(Bookmark).where(Bookmark.state == "new", of_kind)
                             .order_by(Bookmark.id.desc())).first()
             if newest:
                 picks.append(newest)
         due = (Bookmark.state == "new") | ((Bookmark.state == "later") & (Bookmark.due_at <= now))
-        q = select(Bookmark).where(due)
+        q = select(Bookmark).where(due, of_kind)
         if picks:
             q = q.where(Bookmark.id != picks[0].id)
         q = q.order_by(Bookmark.worth.is_(None), Bookmark.worth.desc(), Bookmark.id.desc())
@@ -439,6 +452,65 @@ def score_pending(model: str, now: datetime | None = None) -> tuple[int, int]:
     return scored, archived
 
 
+_KIND_SYSTEM = (
+    "You sort posts a reader bookmarked on X by what they should DO with each one:\n"
+    "read = a thread, article, paper, talk or long explanation that needs real reading/watching time\n"
+    "try = a tool, repo, library, model, prompt, course or technique to try hands-on\n"
+    "reference = a list, cheat sheet, roundup of links or resources, or data to look up later, "
+    "not read through now\n"
+    "quick = the post itself is the whole content: a take, a news item, a chart, a joke\n"
+    "Respond ONLY with JSON."
+)
+
+
+def _kind_hint(b: Bookmark) -> str:
+    bits = []
+    if b.thread_parts > 1:
+        bits.append(f"thread of {b.thread_parts} posts")
+    elif b.truncated:
+        bits.append("long post, cut off")
+    if b.links:
+        bits.append("has a link" + (f": {b.link_title or b.card}"[:90] if (b.link_title or b.card) else ""))
+    return f"({', '.join(bits)}) " if bits else ""
+
+
+def classify_pending(model: str) -> int:
+    """Give a type to every bookmark that has none (any state, so the page can filter all of
+    them). A batch the model garbles stays untyped and is retried next run. Returns how many."""
+    with get_session() as s:
+        rows = list(s.exec(select(Bookmark).where(Bookmark.kind.is_(None))
+                           .order_by(Bookmark.id.desc())).all())
+    if not rows:
+        return 0
+    done = 0
+    logger.info("Sorting %d bookmarks by type with %s", len(rows), model)
+    for start in range(0, len(rows), _SCORE_BATCH):
+        batch = rows[start:start + _SCORE_BATCH]
+        lines = [f"[{i}] {_kind_hint(b)}@{b.handle}: {_brief(b)}" for i, b in enumerate(batch)]
+        prompt = ("Sort each saved post.\n\n" + "\n".join(lines) +
+                  '\n\nRespond: {"kinds":[{"i":0,"k":"read"}, ...]} with one entry per index shown; '
+                  "k is one of read, try, reference, quick.")
+        try:
+            data = _chat_json(model, _KIND_SYSTEM, prompt)
+        except Exception:
+            logger.exception("Sorting batch failed; retrying next run")
+            continue
+        for e in (data.get("kinds", []) if isinstance(data, dict) else []):
+            if not isinstance(e, dict):
+                continue
+            try:
+                b = batch[int(e.get("i"))]
+            except (TypeError, ValueError, IndexError):
+                continue
+            k = KIND_ALIASES.get(str(e.get("k", "")).strip().lower())
+            if k and b.kind is None:
+                b.kind = k
+                _save(b)
+                done += 1
+        logger.info("Sorted %d/%d bookmarks", min(start + _SCORE_BATCH, len(rows)), len(rows))
+    return done
+
+
 # ---------------------------------------------------------------- reading aids
 def _words(b: Bookmark) -> int:
     return len(f"{b.text} {b.thread_text}".split())
@@ -502,6 +574,8 @@ def format_pick(b: Bookmark) -> str:
 
     who = f'<a href="{_esc(b.url)}">@{_esc(b.handle)}</a>' if b.url else f"@{_esc(b.handle)}"
     meta = []
+    if b.kind in KINDS:
+        meta.append(" ".join(KINDS[b.kind]))
     if b.thread_parts > 1:
         meta.append(f"🧵 {b.thread_parts} posts")
     meta.append(f"~{read_minutes(b)} min" + (" + article" if b.link_title else ""))
@@ -586,7 +660,7 @@ def handle_press(token: str, chat_id: str, cq: dict) -> None:
 
 # ---------------------------------------------------------------- the drip
 def run_drip(count: int | None = None, refresh: bool = True, lock_wait: float | None = None,
-             morning: bool = True, dry_run: bool = False) -> dict:
+             morning: bool = True, dry_run: bool = False, kind: str | None = None) -> dict:
     """Refresh bookmarks from X (if `refresh`), pick, expand, summarize and send.
 
     The browser part takes the shared run lock (waiting up to `lock_wait` seconds); if X can't
@@ -598,7 +672,7 @@ def run_drip(count: int | None = None, refresh: bool = True, lock_wait: float | 
 
     token, chat_id = env.telegram_bot_token, env.telegram_chat_id
     out = {"sent": 0, "added": 0, "pruned": 0, "removed": 0, "refreshed": False, "waiting": 0,
-           "reason": ""}
+           "reason": "", "kind": kind}
     if not dry_run and not (token and chat_id):
         out["reason"] = "Telegram isn't configured"
         logger.warning("Bookmark drip skipped: %s", out["reason"])
@@ -629,17 +703,21 @@ def run_drip(count: int | None = None, refresh: bool = True, lock_wait: float | 
             _, out["pruned"] = score_pending(model)
         except Exception:
             logger.exception("Ranking bookmarks failed")
+        try:
+            classify_pending(model)
+        except Exception:
+            logger.exception("Sorting bookmarks failed")
         picks = None
         if got_lock and locks.acquire("Bookmarks", lock_wait):
             try:
-                picks = _pick_and_expand(n)
+                picks = _pick_and_expand(n, kind)
             except Exception as e:
                 logger.exception("Couldn't open bookmarks on X; sending them without threads")
                 out["reason"] = out["reason"] or f"couldn't open posts on X ({e})"[:200]
             finally:
                 locks.release()
         if picks is None:
-            picks = choose(n)
+            picks = choose(n, kind=kind)
         out["waiting"] = waiting_count()
         if not picks:
             out["reason"] = out["reason"] or "no bookmarks waiting"
@@ -676,8 +754,8 @@ def _refresh(out: dict, remove_done: bool = False) -> None:
             out["removed"] = unbookmark_done(page)
 
 
-def _pick_and_expand(n: int) -> list[Bookmark]:
-    picks = choose(n)
+def _pick_and_expand(n: int, kind: str | None = None) -> list[Bookmark]:
+    picks = choose(n, kind=kind)
     todo = [b for b in picks if not b.expanded and b.url]
     if not todo:
         return picks
@@ -696,9 +774,13 @@ def _send(picks, out, token, chat_id, morning, refresh, dry_run) -> None:
     from agents import telegram
 
     left = out["waiting"]
-    header = (f"📚 <b>Bookmarks</b> — {len(picks)} for this morning" if morning
-              else f"📚 <b>Bookmarks</b> — {len(picks)} from your pile")
-    header += f"\n{left} waiting in your pile"
+    refs = waiting_count(kind="reference")
+    what = f"{len(picks)} {' '.join(KINDS[out['kind']])}" if out.get("kind") in KINDS else str(len(picks))
+    header = (f"📚 <b>Bookmarks</b> — {what} for this morning" if morning
+              else f"📚 <b>Bookmarks</b> — {what} from your pile")
+    header += f"\n{left - refs} waiting in your pile"
+    if refs:
+        header += f" · {refs} 📌 references kept for /ask"
     if out["added"]:
         header += f" · +{out['added']} new from X"
     if out["pruned"]:
@@ -763,10 +845,15 @@ def search(q: str, limit: int = 5) -> list[Bookmark]:
                            .limit(limit)).all())
 
 
-def listing(tab: str = "waiting", q: str = "", page: int = 1) -> tuple[list[Bookmark], int]:
+def listing(tab: str = "waiting", q: str = "", page: int = 1,
+            kind: str = "") -> tuple[list[Bookmark], int]:
     """One page of a tab, in drip order (best-ranked first), with an optional text/@handle
     search. Returns (rows, total matching)."""
     cond = Bookmark.state.in_(TABS.get(tab, WAITING)) & _text_cond(q)
+    if kind in KINDS:
+        cond = cond & (Bookmark.kind == kind)
+    elif kind == "none":
+        cond = cond & Bookmark.kind.is_(None)
     order = ((Bookmark.worth.is_(None), Bookmark.worth.desc(), Bookmark.id.desc()) if tab == "waiting"
              else (Bookmark.done_at.desc(), Bookmark.id.desc()))
     page = max(1, page)
@@ -775,6 +862,27 @@ def listing(tab: str = "waiting", q: str = "", page: int = 1) -> tuple[list[Book
         rows = list(s.exec(select(Bookmark).where(cond).order_by(*order)
                            .offset((page - 1) * PAGE_SIZE).limit(PAGE_SIZE)).all())
     return rows, total
+
+
+def kind_counts(tab: str = "waiting") -> dict[str, int]:
+    """Bookmarks per type within a tab ('none' = not sorted yet)."""
+    with get_session() as s:
+        rows = s.exec(select(Bookmark.kind, func.count(Bookmark.id))
+                      .where(Bookmark.state.in_(TABS.get(tab, WAITING))).group_by(Bookmark.kind)).all()
+    return {(k or "none"): n for k, n in rows}
+
+
+def set_kind(tweet_id: str, kind: str) -> bool:
+    if kind not in KINDS:
+        return False
+    with get_session() as s:
+        b = s.exec(select(Bookmark).where(Bookmark.tweet_id == tweet_id)).first()
+        if b is None:
+            return False
+        b.kind = kind
+        s.add(b)
+        s.commit()
+    return True
 
 
 def set_state(tweet_id: str, state: str, now: datetime | None = None) -> bool:

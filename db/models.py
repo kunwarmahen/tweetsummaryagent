@@ -293,6 +293,7 @@ class Bookmark(SQLModel, table=True):
     link_site: Optional[str] = None
     worth: Optional[float] = Field(default=None, index=True)   # 0-10 "still worth reading today?"
     removed_on_x: bool = False           # un-bookmarked on X after Read/Drop (if enabled)
+    kind: Optional[str] = Field(default=None, index=True)   # read | try | reference | quick
 
     state: str = Field(default="new", index=True)
     snoozes: int = 0

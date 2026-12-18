@@ -553,17 +553,20 @@ def _back(back: str) -> RedirectResponse:
 
 
 @router.get("/bookmarks", response_class=HTMLResponse)
-def bookmarks_page(request: Request, tab: str = "waiting", q: str = "", page: int = 1, msg: str = ""):
+def bookmarks_page(request: Request, tab: str = "waiting", q: str = "", page: int = 1, msg: str = "",
+                   kind: str = ""):
     from agents import bookmarks as bm
 
     tab = tab if tab in bm.TABS else "waiting"
-    rows, total = bm.listing(tab, q, page)
+    kind = kind if kind in bm.KINDS or kind == "none" else ""
+    rows, total = bm.listing(tab, q, page, kind)
     with get_session() as s:
         cfg = get_settings(s)
     return templates.TemplateResponse(request, "bookmarks.html", {
         "active": "bookmarks", "tab": tab, "q": q, "page": max(1, page), "rows": rows, "total": total,
         "pages": max(1, -(-total // bm.PAGE_SIZE)), "counts": bm.counts(), "cfg": cfg, "msg": msg,
-        "brief": bm.latest_brief(), "minutes": bm.read_minutes, "back": str(request.url.path) +
+        "brief": bm.latest_brief(), "minutes": bm.read_minutes, "kind": kind, "kinds": bm.KINDS,
+        "kind_counts": bm.kind_counts(tab), "back": str(request.url.path) +
         (f"?{request.url.query}" if request.url.query else ""),
     })
 
@@ -572,6 +575,13 @@ def bookmarks_page(request: Request, tab: str = "waiting", q: str = "", page: in
 def bookmark_state(tweet_id: str, state: str = Form(...), back: str = Form("/bookmarks")):
     from agents import bookmarks as bm
     bm.set_state(tweet_id, state)
+    return _back(back)
+
+
+@router.post("/bookmarks/{tweet_id}/kind")
+def bookmark_kind(tweet_id: str, kind: str = Form(...), back: str = Form("/bookmarks")):
+    from agents import bookmarks as bm
+    bm.set_kind(tweet_id, kind)
     return _back(back)
 
 

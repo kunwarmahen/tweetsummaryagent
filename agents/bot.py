@@ -11,7 +11,8 @@ Commands:
                    work ('semi' finds @SemiAnalysis_); several matches come back as buttons;
                    bare /who offers buttons for your key accounts; replying /who to a pick
                    looks up that pick's author
-  /bookmarks [n]   the next bookmark(s) from your saved pile, with a TL;DR
+  /bookmarks [type] [n]  the next bookmark(s) from your pile, with a TL;DR; type is
+                   read, try, ref or quick
   /help            this list
 """
 from __future__ import annotations
@@ -47,7 +48,8 @@ HELP = (
     "or reply to a pick with /who)\n"
     "/ask question — answered from your saved tweets, with sources (e.g. /ask what's new with Nvidia this week)\n"
     "/accounts — which followed accounts never make your digest, and which deserve VIP\n"
-    "/bookmarks — the next bookmark from your pile, with a TL;DR (add a number for more, up to 5)\n"
+    "/bookmarks — the next bookmark from your pile, with a TL;DR (add a number for more, up to 5; "
+    "add read, try, ref or quick for one type, e.g. /bookmarks try)\n"
     "Tap 👍/👎 under any pick to teach the radar your taste."
 )
 
@@ -444,12 +446,21 @@ def cmd_bookmarks(token: str, chat_id: str, arg: str) -> None:
     the post pages only if no collect is running. The model takes a while, so it runs off-thread."""
     from agents import bookmarks
 
-    n = max(1, min(int(arg) if arg.strip().isdigit() else 1, 5))
+    n, kind = 1, None
+    for tok in arg.lower().split():
+        if tok.isdigit():
+            n = int(tok)
+        elif tok in bookmarks.KIND_ALIASES:
+            kind = bookmarks.KIND_ALIASES[tok]
+        else:
+            telegram.send_message(token, chat_id, "Usage: /bookmarks [read|try|ref|quick] [number]")
+            return
+    n = max(1, min(n, 5))
     telegram.send_message(token, chat_id, "🔖 Getting your next bookmark…", silent=True)
 
     def work():
         try:
-            res = bookmarks.run_drip(count=n, refresh=False, lock_wait=0, morning=False)
+            res = bookmarks.run_drip(count=n, refresh=False, lock_wait=0, morning=False, kind=kind)
             if not res["sent"]:
                 telegram.send_message(token, chat_id, f"Nothing sent: {_esc(res['reason'] or 'no bookmarks waiting')}.")
         except Exception as e:

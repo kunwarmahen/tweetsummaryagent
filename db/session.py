@@ -61,6 +61,7 @@ _MIGRATIONS = {
     "bookmarks": {
         "worth": "FLOAT",
         "removed_on_x": "BOOLEAN DEFAULT 0",
+        "kind": "VARCHAR",
     },
     "account_settings": {
         "important": "BOOLEAN DEFAULT 0",

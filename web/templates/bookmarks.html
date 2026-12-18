@@ -16,6 +16,10 @@
   .bm .acts button { width:84px; }
   .chip { font-size:11px; padding:1px 8px; border-radius:9999px; background:var(--bg); color:var(--muted); margin-right:4px; }
   .chip.sent { background:#e8f5fe; color:#1a6dab; } .chip.later { background:#fef3e0; color:#b45309; }
+  .kinds { display:flex; gap:6px; margin:-4px 0 14px; flex-wrap:wrap; font-size:13px; }
+  .kinds a { padding:4px 11px; border-radius:9999px; text-decoration:none; color:var(--muted); background:var(--bg); }
+  .kinds a.on { background:var(--blue); color:#fff; }
+  .kindsel { font-size:12px; padding:2px 4px; width:auto; border-radius:6px; }
   .worth input { width:52px; padding:3px 6px; font-size:12px; }
   .notice { background:#e8f5fe; color:#1a6dab; padding:10px 14px; border-radius:10px; margin-bottom:14px; font-size:14px; }
   .brief { font-size:14px; line-height:1.5; margin-top:2px; }
@@ -60,12 +64,22 @@
 
 <div class="tabs">
   {% for t, label in [('waiting','Waiting'), ('read','Read'), ('dropped','Dropped'), ('archived','Archived')] %}
-  <a href="/bookmarks?tab={{ t }}{% if q %}&q={{ q|urlencode }}{% endif %}" class="{% if tab == t %}on{% endif %}">{{ label }} · {{ counts[t] }}</a>
+  <a href="/bookmarks?tab={{ t }}{% if kind %}&kind={{ kind }}{% endif %}{% if q %}&q={{ q|urlencode }}{% endif %}" class="{% if tab == t %}on{% endif %}">{{ label }} · {{ counts[t] }}</a>
   {% endfor %}
 </div>
 
+<div class="kinds">
+  <a href="/bookmarks?tab={{ tab }}{% if q %}&q={{ q|urlencode }}{% endif %}" class="{% if not kind %}on{% endif %}">All types</a>
+  {% for k, (emoji, label) in kinds.items() %}
+  <a href="/bookmarks?tab={{ tab }}&kind={{ k }}{% if q %}&q={{ q|urlencode }}{% endif %}" class="{% if kind == k %}on{% endif %}">{{ emoji }} {{ label }} · {{ kind_counts.get(k, 0) }}</a>
+  {% endfor %}
+  {% if kind_counts.get('none') %}<a href="/bookmarks?tab={{ tab }}&kind=none" class="{% if kind == 'none' %}on{% endif %}">not sorted yet · {{ kind_counts['none'] }}</a>{% endif %}
+</div>
+{% if tab == 'waiting' and kind == 'reference' %}<p class="muted" style="font-size:13px;margin:-6px 0 12px;">References aren't sent in the drip; they're here, in /search and in /ask for when you need them.</p>{% endif %}
+
 <form method="get" action="/bookmarks" style="margin-bottom:14px;">
   <input type="hidden" name="tab" value="{{ tab }}">
+  {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
   <div class="row"><div><input type="text" name="q" value="{{ q }}" placeholder="Search words, or @handle"></div>
   <div style="flex:0;"><button class="btn-sm">Search</button></div></div>
 </form>
@@ -80,6 +94,13 @@
       {% if b.state == 'shown' %}<span class="chip sent">sent</span>{% endif %}
       {% if b.state == 'later' %}<span class="chip later">snoozed{% if b.due_at %} till {{ b.due_at|localtime('%b %d') }}{% endif %}</span>{% endif %}
       {% if b.thread_parts > 1 %}<span class="chip">🧵 {{ b.thread_parts }}</span>{% endif %}
+      <form class="inline" method="post" action="/bookmarks/{{ b.tweet_id }}/kind">
+        <input type="hidden" name="back" value="{{ back }}">
+        <select name="kind" class="kindsel" onchange="this.form.submit()" title="Type">
+          {% if not b.kind %}<option value="" selected>type?</option>{% endif %}
+          {% for k, (emoji, label) in kinds.items() %}<option value="{{ k }}" {% if b.kind == k %}selected{% endif %}>{{ emoji }} {{ label }}</option>{% endfor %}
+        </select>
+      </form>
       {% if b.tldr %}<div class="tldr">{{ b.tldr }}</div>{% endif %}
       <div class="text">{{ (b.text or '')[:280] }}{% if (b.text or '')|length > 280 %}…{% endif %}</div>
       <div class="meta">
@@ -110,9 +131,9 @@
 </table>
 {% if pages > 1 %}
 <p style="margin-top:14px;" class="muted">
-  {% if page > 1 %}<a href="/bookmarks?tab={{ tab }}&q={{ q|urlencode }}&page={{ page - 1 }}">← previous</a> · {% endif %}
+  {% if page > 1 %}<a href="/bookmarks?tab={{ tab }}&kind={{ kind }}&q={{ q|urlencode }}&page={{ page - 1 }}">← previous</a> · {% endif %}
   page {{ page }} of {{ pages }} ({{ total }} bookmarks)
-  {% if page < pages %} · <a href="/bookmarks?tab={{ tab }}&q={{ q|urlencode }}&page={{ page + 1 }}">more →</a>{% endif %}
+  {% if page < pages %} · <a href="/bookmarks?tab={{ tab }}&kind={{ kind }}&q={{ q|urlencode }}&page={{ page + 1 }}">more →</a>{% endif %}
 </p>
 {% endif %}
 {% else %}

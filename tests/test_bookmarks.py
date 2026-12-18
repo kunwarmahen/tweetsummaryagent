@@ -166,6 +166,7 @@ def test_drip_sends_from_saved_pile_when_x_is_unreachable(db, calls, monkeypatch
     monkeypatch.setattr(bookmarks, "_refresh", boom)
     monkeypatch.setattr(bookmarks, "_pick_and_expand", boom)
     monkeypatch.setattr(bookmarks, "score_pending", lambda model: (0, 0))
+    monkeypatch.setattr(bookmarks, "classify_pending", lambda model: 0)
     monkeypatch.setattr(bookmarks, "enrich", lambda b, model: setattr(b, "tldr", f"tl;dr {b.tweet_id}"))
 
     res = bookmarks.run_drip()
@@ -386,3 +387,60 @@ def test_ask_includes_bookmarks_for_wide_questions_only(db, monkeypatch):
     wide = ask._candidates(7, NOW)
     assert [(c.key, c.bookmark) for c in wide] == [("bm:1", True)]
     assert ask._candidates(1, NOW) == []
+
+
+# ---------------------------------------------------------------- sorting by type
+def test_classify_sorts_untyped_and_skips_garbled(db, monkeypatch):
+    _seed(3)
+
+    def fake_chat(model, system, prompt, temperature=0.2):
+        assert "reference" in system and "[2]" in prompt
+        return {"kinds": [{"i": 0, "k": "Try"}, {"i": 1, "k": "ref"}, {"i": 2, "k": "banana"}, {"i": 9, "k": "read"}]}
+    monkeypatch.setattr(bookmarks, "_chat_json", fake_chat)
+    assert bookmarks.classify_pending("m") == 2
+    r = _rows(db)                               # newest first in the prompt: [0]=#3, [1]=#2, [2]=#1
+    assert (r["3"].kind, r["2"].kind, r["1"].kind) == ("try", "reference", None)
+
+
+def test_drip_skips_references_unless_asked(db):
+    _seed(4)
+    with Session(db) as s:
+        for b in s.exec(select(Bookmark)).all():
+            b.kind = {"4": "reference", "3": "try", "2": "read", "1": "read"}[b.tweet_id]
+            s.add(b)
+        s.commit()
+    assert [b.tweet_id for b in bookmarks.choose(3, now=NOW)] == ["3", "2", "1"]   # newest non-ref first
+    assert [b.tweet_id for b in bookmarks.choose(3, now=NOW, kind="reference")] == ["4"]
+    assert [b.tweet_id for b in bookmarks.choose(1, now=NOW, kind="try")] == ["3"]
+    assert bookmarks.waiting_count(kind="reference") == 1
+
+
+def test_type_shows_in_message_page_filter_and_can_be_changed(db):
+    _seed(2)
+    assert bookmarks.set_kind("1", "try") and not bookmarks.set_kind("1", "nonsense")
+    b = _rows(db)["1"]
+    assert "🛠 To try" in bookmarks.format_pick(b)
+    rows, total = bookmarks.listing("waiting", kind="try")
+    assert [r.tweet_id for r in rows] == ["1"] and total == 1
+    assert [r.tweet_id for r in bookmarks.listing("waiting", kind="none")[0]] == ["2"]
+    assert bookmarks.kind_counts() == {"try": 1, "none": 1}
+
+
+def test_bot_bookmarks_command_parses_type_and_count(monkeypatch, calls):
+    seen = {}
+    monkeypatch.setattr(bookmarks, "run_drip", lambda **k: seen.update(k) or {"sent": 1, "reason": ""})
+
+    class Now:
+        def __init__(self, target, **k):
+            self.target = target
+
+        def start(self):
+            self.target()
+    monkeypatch.setattr(bot.threading, "Thread", Now)
+    bot.cmd_bookmarks("tok", "42", "try 2")
+    assert seen["kind"] == "try" and seen["count"] == 2
+    bot.cmd_bookmarks("tok", "42", "ref")
+    assert seen["kind"] == "reference" and seen["count"] == 1
+    calls.clear()
+    bot.cmd_bookmarks("tok", "42", "bananas")
+    assert "Usage" in calls[0][1]
